@@ -1,59 +1,63 @@
 # Wall-proximity haptics with Sensorimotor Stickies
 
-Participants wear feedback **Sensorimotor Stickies** (https://stickies.catherineyu.com) taped to
-the body. Each Sticky stands for one side of the body. When a wall in the virtual house comes
-within reach on that side, that Sticky buzzes. This lets a participant feel walls in
-zero-visibility smoke, much like a firefighter keeping contact with a wall during a search.
+Participants wear **two feedback Sensorimotor Stickies on each hand**
+(https://stickies.catherineyu.com). When a hand comes near a wall of the virtual house, the
+Stickies on that hand vibrate: gently when the wall is near, stronger the closer it gets. This
+lets a participant feel walls in zero-visibility smoke, much like a firefighter keeping a hand
+on the wall during a search.
+
+**Connecting real Stickies?** Follow `CONNECTING_STICKIES.md` in this folder.
 
 ## How it works
 
 ```
-Avatar bone (VRIK)  ->  fan of rays toward that side  ->  nearest "Walls"/door hit
-      -> proximity zone  ->  Motor Command (Play) over BLE  ->  Sticky renders the pulses
+Tracked hand + Sticky offset  ->  wall colliders around that point  ->  distance to the nearest
+      -> strength  ->  one short Motor Command (Play) over BLE  ->  Sticky vibrates
 ```
 
-* **Body sites.** Each slot is tied to a bone of the local Normcore/VRIK avatar (chest, upper
-  back, upper arms, forearms, hands, legs...). Directions are relative to where the **body**
-  faces (the VRIK root), not the head, so looking around does not move the cues. With no avatar
-  yet, positions are estimated from the headset.
-* **What counts as a wall.** By default, any collider under an object named `Walls` (the house
-  generator merges each room's walls into one), plus closed doors (`Door`, `Door_Interior`...).
-  Rays pass through furniture, so a wardrobe in front of a wall does not hide the wall, and the
-  wardrobe itself does not buzz. You can add layers, or switch on *Any Vertical Static Surface*
-  for hand-built scenes.
+* **Where a Sticky is.** Each slot belongs to the left or right hand, with an offset from the
+  wrist (x = right, y = out of the back of the hand, z = toward the fingertips, palm down). The
+  hand comes from `HandTrackingAvatarTarget`, so it follows controllers and tracked hands alike.
+  When tracking is lost, that hand's Stickies go quiet.
+* **What counts as a wall.** Only colliders of the virtual house: any solid collider under an
+  object named `Walls` (the house generator merges each room's walls into one), plus closed doors
+  (`Door`, `Door_Interior`...) whose collider is enabled. You can add layers.
+* **What never counts.** Other Stickies (they have no colliders and cannot sense each other),
+  hands, other players, furniture, floors, and the real room. Triggers are ignored because every
+  `Walls` object also carries a room-sized fire trigger, and so is the `NoCollision` layer, which
+  holds the fire hitboxes.
+* **How distance is found.** A sphere around the Sticky is shrunk until it only just touches a
+  wall collider. Unlike a ray this works in every direction, on the house's non-convex wall
+  meshes, and from both sides of a wall.
 
-## Feedback: buzz only near a wall (default)
+## Feedback: stronger when closer (default)
 
-**Feedback Style = Alert On Approach.** A Sticky buzzes **once** when a wall comes within reach
-on its side, and once more (stronger) on contact. It then stays silent while the participant
-stands there, and re-arms only after they move away and come back. Nothing beyond 0.6 m buzzes,
-so walking down a corridor stays quiet.
+**Feedback Style = Continuous Proximity.** A Sticky vibrates for as long as a wall is in range.
 
-| Zone     | Wall closer than | Cue (played once on entry)       | Intensity |
-|----------|------------------|----------------------------------|-----------|
-| Near     | 0.6 m            | 1 gentle 150 ms buzz             | 170       |
-| Touching | 0.3 m            | 3 quick pulses (70 ms on/70 off) | 255       |
+| Zone  | Wall closer than (from the Sticky) | Vibration                             | Strength |
+|-------|------------------------------------|---------------------------------------|----------|
+| Near  | 0.30 m                             | pulses, 120 ms on / 80 ms off         | 110, rising to 255 on the way in |
+| Close | 0.10 m                             | same pulses, as strong as they go     | 255      |
 
-* Distances are from the bone, a few cm inside the body. A 5 cm hysteresis means swaying at a
-  zone edge does not re-trigger.
-* **Remind Every (s)**: 0 by default (once per approach). Set it to e.g. 3 to repeat the cue
-  every 3 s while the wall stays close.
-* **Feedback Style = Continuous Proximity** brings back parking-sensor behaviour: pulses keep
-  coming while a wall is in a zone, and stop when it leaves.
-* Zones are editable in the Inspector (distance, pulse length, gap, number of pulses, intensity),
-  and *Master Intensity* / each slot's *Intensity Scale* adjust strength for comfort.
+* **Stronger When Closer** off gives one fixed strength per zone instead of the smooth rise.
+* A 2 cm hysteresis means swaying at a zone edge does not switch on and off.
+* Zones are editable in the Inspector (distance, pulse length, gap, strength), and *Master
+  Intensity* / each slot's *Intensity Scale* adjust strength for comfort.
+* **Feedback Style = Alert On Approach** plays one buzz on entering a zone and then stays silent
+  until the hand moves away and back (*Remind Every* repeats it).
 
-The firmware plays a whole pulse train from one 8-byte `Motor Command (Play)`, so a cue is a
-single BLE write. Motors are stopped on app pause (headset off) and on quit.
+Each pulse is one 8-byte `Motor Command (Play)` that ends before the next is sent, so it carries
+the strength for the current distance and a dropped link never leaves a motor buzzing. That is
+about 5 writes per second per Sticky while near a wall and none otherwise. Motors are stopped on
+app pause (headset off) and on quit.
 
 ## Setup in Unity
 
 1. **Tools > Stickies > Add Wall Proximity Haptics to Scene.** This creates a
-   `Stickies Wall Haptics` object. It stays alive across scene loads and finds the local XR
-   Origin and avatar by itself. Monitor and commander clients ignore it.
-2. In the Inspector, check the four default slots (chest = ahead, upper back = behind,
-   left/right upper arm = left/right). Add, remove or retarget slots to match where you tape the
-   Stickies.
+   `Stickies Wall Haptics` object. It stays alive across scene loads and finds the local player's
+   hands by itself. Monitor and commander clients ignore it. `Scenarios/Base` already has it.
+2. In the Inspector, check the four default slots (left palm, left back of hand, right palm,
+   right back of hand) and adjust each *Offset* to match where you tape the Stickies.
 3. Choose the **Transport**:
    * `Auto`: Android BLE on the Quest, PC bridge in the Editor.
    * `AndroidBle`: the Quest talks to the Stickies directly.
@@ -61,39 +65,41 @@ single BLE write. Motors are stopped on app pause (headset off) and on quit.
      the Editor / Quest Link, or from a standalone Quest by setting *Bridge Host* to the PC's IP.
    * `Simulated`: no hardware; one fake Sticky per slot. Turn on *Log Simulated Writes* to see
      the bytes that would be sent.
-4. Press Play. In the **Scene view** each slot draws its rays, coloured by zone (red = touching,
-   orange = near, green = none), with the live distance. The slots' *Live* fields show the
-   assigned Sticky, connection state, wall distance and zone.
+4. Press Play. In the **Scene view** each Sticky draws a sphere reaching to the nearest wall,
+   coloured by zone (red = close, orange = near, green = none), with the live distance. The slots'
+   *Live* fields show the assigned Sticky, connection state, wall distance and zone.
 
 If you added the component before this change, right-click its header > **Reset** to pick up the
-new zone defaults (or edit the zones by hand).
+hand slots and new zones.
 
 ## Testing without hardware
 
-The self-test (`Assets/Scripts/Editor/StickiesSelfTest.cs`) builds a throwaway avatar and walls
-5 km above the scene, runs the component with simulated Stickies, real Unity physics and a
-simulated clock, and checks all 19 behaviours: no buzz far away, one buzz on approach, silence
-while standing still, the right Sticky for each side, body-relative directions, furniture, the
-reminder option, Continuous Proximity, and the off switch. Nothing is saved to your scene.
+The self-test (`Assets/Scripts/Editor/StickiesSelfTest.cs`) builds throwaway hands and a room
+5 km above the scene, put together like the generated houses (non-convex wall mesh, room-sized
+fire trigger and hitbox). It runs the component with simulated Stickies, real Unity physics and a
+simulated clock, and checks, among others: two Stickies per hand, silence away from walls, gentle
+near and stronger at every step closer, pulses that never overlap, stopping on leaving or lost
+tracking, and no reaction to other Stickies, people or furniture. Nothing is saved to your scene.
 
 * **In the Editor:** Tools > Stickies > **Run Self-Test (no hardware)**. Results go to the Console.
 * **Headless, while the Editor stays open** (also what Claude runs):
   ```
   powershell -ExecutionPolicy Bypass -File Tools/StickiesSelfTest/run.ps1
   ```
-  This copies the Stickies code into a small temporary Unity project (with stand-ins for VRIK,
-  Normcore and XR Origin from `Tools/StickiesSelfTest/Stubs.cs`) and runs it in batch mode.
+  This copies the Stickies code into a small temporary Unity project (with stand-ins for
+  the hand target and monitor mode from `Tools/StickiesSelfTest/Stubs.cs`) and runs it in batch mode.
   About 35 s; exit code 0 means every check passed.
 * **Headless against this project** (Unity must be closed on it):
   ```
   Unity.exe -batchmode -nographics -projectPath <this folder> -executeMethod StickiesSelfTest.RunBatch -logFile selftest.log
   ```
 
-## Pairing Stickies to body sites
+## Pairing Stickies to slots
 
 * **One at a time (no setup).** Leave *Device Filter* empty. Switch Stickies on in slot order;
   each one goes to the next empty slot. When a Sticky connects it pulses **its slot number** of
-  times (chest 1, back 2, left arm 3, right arm 4), so you can check it is on the right spot.
+  times (left palm 1, left back 2, right palm 3, right back 4), so you can check it is in the
+  right place.
 * **Fixed mapping.** Put part of a Sticky's BLE name or address in *Device Filter* (run the
   bridge with `--list` to see names). Filtered slots always get their own Sticky.
 * Right-click the component header for **Stickies > Pulse every connected Sticky** and
@@ -133,6 +139,9 @@ reminder option, Continuous Proximity, and the off switch. Nothing is saved to y
 This was built from the published API and the reference app source without Stickies on hand.
 To check with real hardware:
 
-* Exact advertised names, and whether one feedback board has more than one motor (`motorId`).
-* That the cues feel distinct and comfortable for your participants (zone distances, pulse
-  lengths, intensities).
+* Exact advertised names, and which `motorId` is which. The docs give feedback Stickies up to two
+  motors; every slot uses motor 0 by default.
+* Whether strength 110 is enough to start the motor and feels clearly weaker than 255. The docs
+  do not give the intensity range or say whether it is linear.
+* That the cues feel comfortable for your participants (zone distances, pulse lengths,
+  intensities), and that four links at about 5 writes per second each stay responsive.

@@ -3,15 +3,16 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Firefighting.Haptics.Stickies;
-using RootMotion.FinalIK;
 using UnityEditor;
 using UnityEngine;
 
 /// <summary>
 /// Runs <see cref="WallProximityHaptics"/> end to end without hardware: simulated Stickies, real
-/// Unity physics, and a simulated clock. A throwaway avatar and walls are built 5 km above the
-/// open scene (so its geometry cannot interfere), walked through a series of situations, and
-/// every Motor Command the component sends is checked. Nothing is saved to the scene.
+/// Unity physics, and a simulated clock. A throwaway pair of hands and a room are built 5 km above
+/// the open scene (so its geometry cannot interfere), the hands are moved through a series of
+/// situations, and every Motor Command the component sends is checked. The room is put together
+/// like the house generator's: one non-convex wall mesh, with a room-sized fire trigger on it.
+/// Nothing is saved to the scene.
 ///
 /// From the Editor: Tools > Stickies > Run Self-Test (no hardware).
 /// Headless (Unity closed on this project):
@@ -71,18 +72,23 @@ public static class StickiesSelfTest
 
     private sealed class Harness : IDisposable
     {
-        private const int Chest = 0, Back = 1, Left = 2, Right = 3;
-        private const float Step = 1f / 30f;
+        private const int LeftPalm = 0, LeftBack = 1, RightPalm = 2, RightBack = 3;
+        private const float Step = 1f / 60f;
+        private const float Thickness = 0.1f; // interior walls in the generated houses
+        private const float WallAhead = 2f, WallLeft = -2f; // inner wall faces, in room coordinates
         private static readonly Vector3 Origin = new Vector3(0f, 5000f, 0f);
+        private static readonly Vector3 RightRest = new Vector3(0.25f, 1.2f, 0f);
+        private static readonly Vector3 LeftRest = new Vector3(-0.25f, 1.2f, 0f);
 
         private readonly StringBuilder lines = new();
         private readonly List<(float time, int slot, byte[] payload)> sent = new();
         private readonly GameObject root;
         private readonly WallProximityHaptics haptics;
-        private readonly Transform player, head, chest, leftArm, rightArm;
-        private readonly Transform wallAhead, wallLeft, wardrobe;
+        private readonly Transform left, right, wardrobe, person, door;
+        private Mesh wallMesh;
         private float clock;
         private int checks;
+        private int zoneChanges;
 
         public int Failures { get; private set; }
         public string Report => $"[Stickies] Self-test: {checks - Failures}/{checks} checks passed\n{lines}";
@@ -92,22 +98,16 @@ public static class StickiesSelfTest
             root = new GameObject("[Stickies Self-Test]");
             root.transform.position = Origin;
 
-            player = Child(root.transform, "Player", Vector3.zero);
-            chest = Child(player, "Chest", new Vector3(0f, 1.3f, 0f));
-            leftArm = Child(player, "LeftUpperArm", new Vector3(-0.2f, 1.4f, 0f));
-            rightArm = Child(player, "RightUpperArm", new Vector3(0.2f, 1.4f, 0f));
-            head = Child(player, "Head", new Vector3(0f, 1.65f, 0f));
-            VRIK vrik = player.gameObject.AddComponent<VRIK>();
-            vrik.references.root = player;
-            vrik.references.chest = chest;
-            vrik.references.leftUpperArm = leftArm;
-            vrik.references.rightUpperArm = rightArm;
-            vrik.references.head = head;
+            left = Child(root.transform, "Left hand", LeftRest);
+            right = Child(root.transform, "Right hand", RightRest);
+            // Hands carry colliders in the real rig; they must never set off a Sticky.
+            AddSphere(left, 0.08f);
+            AddSphere(right, 0.08f);
 
-            Transform walls = Child(root.transform, "Walls", Vector3.zero);
-            wallAhead = Box(walls, "Wall A", new Vector3(6f, 3f, 0.2f));
-            wallLeft = Box(walls, "Wall B", new Vector3(0.2f, 3f, 6f));
+            BuildRoom();
             wardrobe = Box(root.transform, "Wardrobe", new Vector3(1f, 2f, 0.2f)); // furniture, not a wall
+            person = Box(root.transform, "Other player", new Vector3(0.4f, 1.8f, 0.3f));
+            door = Box(root.transform, "Door(Clone)", new Vector3(0.9f, 2f, 0.05f));
 
             var host = new GameObject("Haptics");
             host.transform.SetParent(root.transform, false);
@@ -118,136 +118,191 @@ public static class StickiesSelfTest
                 so.FindProperty("identifyOnConnect").boolValue = false;
                 so.FindProperty("keepAcrossScenes").boolValue = false;
                 so.FindProperty("logZoneChanges").boolValue = false;
-                so.FindProperty("headOverride").objectReferenceValue = head;
+                so.FindProperty("leftHandOverride").objectReferenceValue = left;
+                so.FindProperty("rightHandOverride").objectReferenceValue = right;
             });
-            haptics.CommandSent += (slot, payload) =>
-            {
-                int index = 0;
-                while (index < haptics.Slots.Count && haptics.Slots[index] != slot) index++;
-                sent.Add((clock, index, payload));
-            };
+            haptics.CommandSent += (slot, payload) => sent.Add((clock, IndexOf(slot), payload));
+            haptics.ZoneChanged += (slot, zone, distance) => zoneChanges++;
 
             foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
                 t.gameObject.hideFlags = HideFlags.HideAndDontSave;
-            HideAll();
+            Rest();
         }
 
         public void RunAll()
         {
-            ProximityZone touching = haptics.Zones[0];
+            ProximityZone close = haptics.Zones[0];
             ProximityZone near = haptics.Zones[1];
-            byte[] nearBurst = StickyProtocol.Play(0, near.pulseMs, near.burstPulses, near.gapMs, near.intensity);
-            byte[] touchBurst = StickyProtocol.Play(0, touching.pulseMs, touching.burstPulses, touching.gapMs, touching.intensity);
 
-            // Pairing
+            // Setup
+            Check("Two Stickies on each hand",
+                haptics.Slots.Count(s => s.hand == StickyHand.Left) == 2 && haptics.Slots.Count(s => s.hand == StickyHand.Right) == 2,
+                string.Join(", ", haptics.Slots.Select(s => $"{s.label}={s.hand}")));
             Advance(1f);
             Check("All four slots pair with simulated Stickies",
                 haptics.Slots.All(s => s.connection == "Ready"),
                 string.Join(", ", haptics.Slots.Select(s => s.connection)));
 
-            // Alert On Approach (default)
+            // Silent away from walls
             Settle();
             Advance(3f);
-            Check("No buzz when no wall is nearby", sent.Count == 0, Describe());
+            Check("Silent in the middle of the room, inside its fire trigger and hitbox", sent.Count == 0, Describe());
 
-            PlaceAhead(1.0f);
-            Advance(3f);
-            Check("No buzz for a wall 1.0 m ahead", sent.Count == 0, Describe());
-
-            PlaceAhead(0.5f);
-            Advance(0.2f);
-            Check("One gentle buzz on the chest when a wall comes within 0.5 m",
-                Plays(Chest) == 1 && SameBytes(LastPlay(Chest), nearBurst), Describe());
-            Check("Only the chest buzzes for a wall straight ahead", sent.All(s => s.slot == Chest), Describe());
-
-            int before = sent.Count;
-            Advance(5f);
-            Check("Silent while standing next to the wall (5 s)", sent.Count == before, Describe());
-
-            before = sent.Count;
-            for (int i = 0; i < 8; i++)
-            {
-                PlaceAhead(i % 2 == 0 ? 0.58f : 0.63f);
-                Advance(0.3f);
-            }
-            Check("Swaying across the zone edge does not re-buzz", sent.Count == before, Describe());
-
-            PlaceAhead(0.2f);
-            Advance(0.2f);
-            Check("Three strong pulses when touching the wall (0.2 m)",
-                Plays(Chest) == 2 && SameBytes(LastPlay(Chest), touchBurst), Describe());
-
-            before = Plays(Chest);
-            Advance(3f);
-            Check("Silent while touching (3 s)", Plays(Chest) == before, Describe());
-
-            HideAll();
-            before = sent.Count;
+            right.localPosition = AheadOf(0.5f);
             Advance(2f);
-            Check("Silent when moving away", sent.Count == before, Describe());
+            Check("Silent 0.5 m from a wall", sent.Count == 0, Describe());
 
-            PlaceAhead(0.5f);
-            Advance(0.2f);
-            Check("Buzzes again on the next approach", Plays(Chest) == 3, Describe());
-
-            // Direction
-            Settle();
-            PlaceLeft(0.4f);
-            Advance(0.5f);
-            Check("Wall on the left buzzes only the left-arm Sticky",
-                Plays(Left) == 1 && sent.All(s => s.slot == Left), Describe());
-
-            Settle();
-            head.localRotation = Quaternion.Euler(0f, -90f, 0f); // looking left, body still forward
-            PlaceAhead(0.5f);
-            Advance(0.5f);
-            Check("Cues follow the body, not the head (head turned 90 degrees)",
-                Plays(Chest) == 1 && Plays(Left) == 0, Describe());
-            head.localRotation = Quaternion.identity;
-
-            Settle();
-            player.localRotation = Quaternion.Euler(0f, -90f, 0f); // body turned to face world -X
-            wallAhead.gameObject.SetActive(true);
-            wallAhead.SetPositionAndRotation(chest.position + Vector3.forward * (0.7f + 0.1f), Quaternion.identity);
-            Advance(0.5f);
-            Check("Turning the body hands the cue to another Sticky (wall now on the right)",
-                Plays(Right) == 1 && Plays(Chest) == 0, Describe());
-            player.localRotation = Quaternion.identity;
-
-            // What counts as a wall
-            Settle();
-            wardrobe.gameObject.SetActive(true);
-            wardrobe.SetPositionAndRotation(chest.position + player.forward * (0.3f + 0.1f), player.rotation);
+            // Near, then closer
+            right.localPosition = AheadOf(0.28f);
             Advance(1f);
-            Check("Tall furniture alone does not buzz", sent.Count == 0, Describe());
-            PlaceAhead(0.55f);
+            int gentle = LastStrength(RightPalm);
+            Check("Gentle vibration when a wall is near (0.28 m)",
+                Plays(RightPalm) > 0 && gentle >= near.intensity && gentle < near.intensity + 30, Describe());
+            Check("Both Stickies on that hand vibrate, the other hand stays silent",
+                Plays(RightBack) > 0 && Plays(LeftPalm) == 0 && Plays(LeftBack) == 0, Describe());
+
+            var strengths = new List<int>();
+            foreach (float gap in new[] { 0.28f, 0.24f, 0.20f, 0.16f, 0.12f, 0.09f })
+            {
+                right.localPosition = AheadOf(gap);
+                Advance(0.6f);
+                strengths.Add(LastStrength(RightPalm));
+            }
+            bool rising = true;
+            for (int k = 1; k < strengths.Count; k++) rising &= strengths[k] > strengths[k - 1];
+            Check("Stronger at every step closer (0.28 m to 0.09 m)", rising, string.Join(" < ", strengths));
+            Check("Full strength close to the wall", strengths[strengths.Count - 1] == close.intensity, string.Join(" < ", strengths));
+
+            right.localPosition = AheadOf(0.02f);
+            Advance(0.6f);
+            Check("Full strength touching the wall", LastStrength(RightPalm) == close.intensity, Describe());
+
+            // Keeps going, one pulse at a time
+            Settle();
+            right.localPosition = AheadOf(0.2f);
+            Advance(5f);
+            Check("Keeps vibrating while the wall stays near (5 s)", Plays(RightPalm) >= 20, $"{Plays(RightPalm)} pulses");
+            Check("A pulse always ends before the next one is sent", !PulsesOverlap(RightPalm), Describe());
+
+            right.localPosition = RightRest;
+            Advance(0.1f);
+            int afterLeaving = sent.Count;
+            Check("Stops as soon as the hand moves away", Stops(RightPalm) == 1 && Stops(RightBack) == 1, Describe());
+            Advance(3f);
+            Check("Stays silent afterwards", sent.Count == afterLeaving, Describe());
+
+            // Each Sticky measures from its own place
+            Settle();
+            right.localRotation = Quaternion.Euler(-90f, 0f, 0f); // fingers up, palm to the wall ahead
+            right.localPosition = new Vector3(0.25f, 1.2f, WallAhead - 0.2f);
+            Advance(1f);
+            Check("The Sticky facing the wall is the stronger one",
+                LastStrength(RightPalm) > LastStrength(RightBack) && Plays(RightBack) > 0, Describe());
+            right.localRotation = Quaternion.identity;
+
+            Settle();
+            left.localPosition = new Vector3(WallLeft + 0.15f, 1.2f, 0f);
+            Advance(1f);
+            Check("Walls to the side are felt too, on the left hand only",
+                Plays(LeftPalm) > 0 && Plays(LeftBack) > 0 && Plays(RightPalm) == 0 && Plays(RightBack) == 0, Describe());
+
+            Settle();
+            right.localPosition = AheadOf(-Thickness - 0.05f); // 5 cm beyond the wall's far face
+            Advance(1f);
+            Check("A wall is felt from its other side (hand reached through it)", LastStrength(RightPalm) == close.intensity, Describe());
+
+            // What must not set them off
+            Settle();
+            left.localPosition = new Vector3(-0.01f, 1.2f, 0f);
+            right.localPosition = new Vector3(0.01f, 1.2f, 0f);
+            Advance(2f);
+            Check("Stickies close to each other (hands together) stay silent", sent.Count == 0, Describe());
+
+            Settle();
+            Show(person, right.localPosition + new Vector3(0f, 0f, 0.25f));
+            Advance(2f);
+            Check("Other people do not set them off", sent.Count == 0, Describe());
+
+            Settle();
+            Show(wardrobe, right.localPosition + new Vector3(0f, 0f, 0.2f));
+            Advance(2f);
+            Check("Furniture does not set them off", sent.Count == 0, Describe());
+
+            Settle();
+            right.localPosition = AheadOf(0.25f);
+            Show(wardrobe, right.localPosition + new Vector3(0f, 0f, 0.2f));
+            Advance(1f);
+            Check("A wall behind furniture is still felt", Plays(RightPalm) > 0, Describe());
+
+            // Doors
+            Settle();
+            Show(door, right.localPosition + new Vector3(0f, 0f, 0.2f));
+            Advance(1f);
+            Check("A closed door counts as a wall", Plays(RightPalm) > 0, Describe());
+            Settle();
+            Show(door, right.localPosition + new Vector3(0f, 0f, 0.2f));
+            door.GetComponent<Collider>().enabled = false;
+            Advance(1f);
+            Check("A door with its collider switched off does not", sent.Count == 0, Describe());
+            door.GetComponent<Collider>().enabled = true;
+
+            // Steady at a zone edge
+            Settle();
+            right.localPosition = AheadOf(0.29f);
             Advance(0.5f);
-            Check("A wall behind furniture is still felt", Plays(Chest) == 1, Describe());
+            zoneChanges = 0;
+            for (int k = 0; k < 10; k++)
+            {
+                right.localPosition = AheadOf(k % 2 == 0 ? 0.31f : 0.29f);
+                Advance(0.2f);
+            }
+            Check("Swaying across the edge does not switch on and off", zoneChanges == 0, $"{zoneChanges} zone changes");
+
+            // Lost tracking
+            Settle();
+            right.localPosition = AheadOf(0.1f);
+            Advance(1f);
+            right.gameObject.SetActive(false);
+            Advance(0.1f);
+            int afterLost = sent.Count;
+            Check("Stops when the hand is no longer tracked", Stops(RightPalm) == 1, Describe());
+            Advance(2f);
+            Check("Stays silent until it is tracked again", sent.Count == afterLost, Describe());
+            right.gameObject.SetActive(true);
 
             // Options
             Settle();
-            Configure(so => so.FindProperty("remindEverySeconds").floatValue = 2f);
-            PlaceAhead(0.5f);
-            Advance(5f);
-            Check("Remind Every 2 s repeats the buzz while still near (3 in 5 s)", Plays(Chest) == 3, Describe());
-            Configure(so => so.FindProperty("remindEverySeconds").floatValue = 0f);
-
-            Settle();
-            Configure(so => so.FindProperty("feedbackStyle").enumValueIndex = (int)StickyFeedbackStyle.ContinuousProximity);
-            PlaceAhead(0.5f);
-            Advance(3.5f);
-            int renewals = Plays(Chest);
-            HideAll();
+            Configure(so => so.FindProperty("strongerWhenCloser").boolValue = false);
+            right.localPosition = AheadOf(0.28f);
             Advance(0.5f);
-            Check("Continuous Proximity keeps pulsing near a wall, then sends Stop",
-                renewals >= 3 && Stops(Chest) == 1, $"plays={renewals}; {Describe()}");
-            Configure(so => so.FindProperty("feedbackStyle").enumValueIndex = (int)StickyFeedbackStyle.AlertOnApproach);
+            int far = LastStrength(RightPalm);
+            right.localPosition = AheadOf(0.12f);
+            Advance(0.5f);
+            int mid = LastStrength(RightPalm);
+            right.localPosition = AheadOf(0.08f);
+            Advance(0.5f);
+            Check("Stronger When Closer off: one fixed strength per zone",
+                far == near.intensity && mid == near.intensity && LastStrength(RightPalm) == close.intensity,
+                $"{far}, {mid}, {LastStrength(RightPalm)}");
+            Configure(so => so.FindProperty("strongerWhenCloser").boolValue = true);
 
             Settle();
-            PlaceAhead(0.5f);
+            Configure(so => so.FindProperty("feedbackStyle").enumValueIndex = (int)StickyFeedbackStyle.AlertOnApproach);
+            right.localPosition = AheadOf(0.2f);
+            Advance(3f);
+            int alertNear = Plays(RightPalm);
+            right.localPosition = AheadOf(0.05f);
+            Advance(3f);
+            byte[] closeBurst = StickyProtocol.Play(0, close.pulseMs, close.burstPulses, close.gapMs, close.intensity);
+            Check("Alert On Approach: one buzz near, one stronger burst close, silent in between",
+                alertNear == 1 && Plays(RightPalm) == 2 && SameBytes(LastPlay(RightPalm), closeBurst), Describe());
+            Configure(so => so.FindProperty("feedbackStyle").enumValueIndex = (int)StickyFeedbackStyle.ContinuousProximity);
+
+            Settle();
             haptics.HapticsEnabled = false;
+            right.localPosition = AheadOf(0.05f);
             Advance(1f);
-            Check("Haptics Enabled = false keeps every Sticky silent", Plays(Chest) == 0, Describe());
+            Check("Haptics Enabled = false keeps every Sticky silent", Plays(RightPalm) == 0, Describe());
             haptics.HapticsEnabled = true;
         }
 
@@ -262,6 +317,7 @@ public static class StickiesSelfTest
         {
             if (haptics != null) haptics.Shutdown();
             if (root != null) UnityEngine.Object.DestroyImmediate(root);
+            if (wallMesh != null) UnityEngine.Object.DestroyImmediate(wallMesh);
         }
 
         // -------------------------------------------------------------- helpers
@@ -289,33 +345,87 @@ public static class StickiesSelfTest
             }
         }
 
-        /// <summary>Clears every wall, lets the component return to "no wall", forgets commands.</summary>
+        /// <summary>Hands back to the middle of the room, waits for silence, forgets commands.</summary>
         private void Settle()
         {
-            HideAll();
+            Rest();
             Advance(1.5f);
             sent.Clear();
         }
 
-        private void HideAll()
+        private void Rest()
         {
-            wallAhead.gameObject.SetActive(false);
-            wallLeft.gameObject.SetActive(false);
+            left.localPosition = LeftRest;
+            right.localPosition = RightRest;
+            left.localRotation = right.localRotation = Quaternion.identity;
             wardrobe.gameObject.SetActive(false);
+            person.gameObject.SetActive(false);
+            door.gameObject.SetActive(false);
         }
 
-        /// <summary>Wall face <paramref name="gap"/> metres in front of the chest bone.</summary>
-        private void PlaceAhead(float gap)
+        /// <summary>Right hand position that puts its Stickies <paramref name="gap"/> metres short of
+        /// the wall ahead (fingers pointing at it, palm down).</summary>
+        private Vector3 AheadOf(float gap) =>
+            new Vector3(0.25f, 1.2f, WallAhead - gap - haptics.Slots[RightPalm].offset.z);
+
+        private static void Show(Transform item, Vector3 localPosition)
         {
-            wallAhead.gameObject.SetActive(true);
-            wallAhead.SetPositionAndRotation(chest.position + player.forward * (gap + 0.1f), player.rotation);
+            item.gameObject.SetActive(true);
+            item.localPosition = localPosition;
         }
 
-        /// <summary>Wall face <paramref name="gap"/> metres left of the left upper arm.</summary>
-        private void PlaceLeft(float gap)
+        /// <summary>Same parts as RoomGeneration.CombineChildrenMeshes plus FireProfileController: a
+        /// combined non-convex wall mesh, a trigger box and a solid NoCollision box over the room.</summary>
+        private void BuildRoom()
         {
-            wallLeft.gameObject.SetActive(true);
-            wallLeft.SetPositionAndRotation(leftArm.position - player.right * (gap + 0.1f), player.rotation);
+            GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Mesh cubeMesh = cube.GetComponent<MeshFilter>().sharedMesh;
+            UnityEngine.Object.DestroyImmediate(cube);
+
+            var parts = new List<CombineInstance>();
+            for (int tile = -2; tile < 2; tile++) // 1 m tiles, like the generator
+            {
+                parts.Add(WallTile(cubeMesh, new Vector3(tile + 0.5f, 1.5f, WallAhead + Thickness / 2f), new Vector3(1f, 3f, Thickness)));
+                parts.Add(WallTile(cubeMesh, new Vector3(WallLeft - Thickness / 2f, 1.5f, tile + 0.5f), new Vector3(Thickness, 3f, 1f)));
+            }
+            wallMesh = new Mesh { name = "Stickies self-test walls", hideFlags = HideFlags.HideAndDontSave };
+            wallMesh.CombineMeshes(parts.ToArray());
+
+            Transform walls = Child(root.transform, "Walls", Vector3.zero);
+            walls.gameObject.AddComponent<MeshCollider>().sharedMesh = wallMesh;
+            BoxCollider fireTrigger = walls.gameObject.AddComponent<BoxCollider>();
+            fireTrigger.isTrigger = true;
+            fireTrigger.center = new Vector3(0f, 1.5f, 0f);
+            fireTrigger.size = new Vector3(4.2f, 3f, 4.2f);
+
+            Transform hitbox = Child(walls, "Hitbox", Vector3.zero);
+            hitbox.gameObject.layer = 7; // NoCollision
+            BoxCollider solid = hitbox.gameObject.AddComponent<BoxCollider>();
+            solid.center = fireTrigger.center;
+            solid.size = fireTrigger.size;
+        }
+
+        private static CombineInstance WallTile(Mesh mesh, Vector3 center, Vector3 size) =>
+            new CombineInstance { mesh = mesh, transform = Matrix4x4.TRS(center, Quaternion.identity, size) };
+
+        private bool PulsesOverlap(int slot)
+        {
+            float busyUntil = float.NegativeInfinity;
+            foreach (var command in sent.Where(c => c.slot == slot && c.payload[0] == 0x01))
+            {
+                if (command.time < busyUntil) return true;
+                byte[] p = command.payload;
+                int duration = p[2] | p[3] << 8, count = p[4], gap = p[5] | p[6] << 8;
+                busyUntil = command.time + (count * duration + (count - 1) * gap) / 1000f;
+            }
+            return false;
+        }
+
+        private int IndexOf(StickySlot slot)
+        {
+            int index = 0;
+            while (index < haptics.Slots.Count && haptics.Slots[index] != slot) index++;
+            return index;
         }
 
         private void Configure(Action<SerializedObject> edit)
@@ -327,6 +437,7 @@ public static class StickiesSelfTest
 
         private int Plays(int slot) => sent.Count(s => s.slot == slot && s.payload[0] == 0x01);
         private int Stops(int slot) => sent.Count(s => s.slot == slot && s.payload[0] == 0x00);
+        private int LastStrength(int slot) => LastPlay(slot) is { } payload ? payload[7] : 0;
         private byte[] LastPlay(int slot) => sent.LastOrDefault(s => s.slot == slot && s.payload[0] == 0x01).payload;
 
         private static bool SameBytes(byte[] a, byte[] b) => a != null && b != null && a.SequenceEqual(b);
@@ -335,9 +446,9 @@ public static class StickiesSelfTest
         {
             string commands = sent.Count == 0
                 ? "no commands"
-                : string.Join(", ", sent.Select(s => $"t={s.time:0.00} {haptics.Slots[s.slot].label} {StickyProtocol.ToHex(s.payload)}"));
+                : string.Join(", ", sent.Skip(Mathf.Max(0, sent.Count - 12)).Select(s => $"t={s.time:0.00} {haptics.Slots[s.slot].label} {StickyProtocol.ToHex(s.payload)}"));
             string distances = string.Join(", ", haptics.Slots.Select(s =>
-                $"{s.label.Split(' ')[0]}={(float.IsInfinity(s.wallDistance) ? "-" : s.wallDistance.ToString("0.00"))}/{s.zone}"));
+                $"{s.label}={(float.IsInfinity(s.wallDistance) ? "-" : s.wallDistance.ToString("0.00"))}/{s.zone}"));
             return $"{commands} | {distances}";
         }
 
@@ -348,6 +459,9 @@ public static class StickiesSelfTest
             go.transform.localPosition = localPosition;
             return go.transform;
         }
+
+        private static void AddSphere(Transform hand, float radius) =>
+            hand.gameObject.AddComponent<SphereCollider>().radius = radius;
 
         private static Transform Box(Transform parent, string name, Vector3 size)
         {

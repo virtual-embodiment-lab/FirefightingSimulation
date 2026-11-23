@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using Normal.Realtime;
-using RootMotion.FinalIK;
-using Unity.XR.CoreUtils;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -23,26 +20,15 @@ namespace Firefighting.Haptics.Stickies
 
     public enum StickyFeedbackStyle
     {
-        [Tooltip("A short buzz when a wall comes within a zone, then silence until the participant moves away and back.")]
-        AlertOnApproach,
-        [Tooltip("Keeps pulsing for as long as a wall is within a zone, like a parking sensor.")]
+        [Tooltip("Vibrates for as long as a virtual wall is near, stronger the closer it is.")]
         ContinuousProximity,
+        [Tooltip("A short buzz when a virtual wall comes within a zone, then silence until the hand moves away and back.")]
+        AlertOnApproach,
     }
 
-    /// <summary>Where a Sticky is worn. Maps to a bone of the local VRIK avatar.</summary>
-    public enum StickyBodySite
-    {
-        Chest, UpperBack, Pelvis, Head,
-        LeftShoulder, LeftUpperArm, LeftForearm, LeftHand,
-        RightShoulder, RightUpperArm, RightForearm, RightHand,
-        LeftThigh, LeftCalf, RightThigh, RightCalf,
-        CustomTransform,
-    }
+    public enum StickyHand { Left, Right }
 
-    /// <summary>Which way a Sticky "looks" for walls, relative to where the body faces.</summary>
-    public enum WallSenseDirection { Forward, Back, Left, Right, AllAround, CustomYaw }
-
-    /// <summary>One physical feedback Sticky worn by the participant.</summary>
+    /// <summary>One physical feedback Sticky worn on the participant's hand.</summary>
     [Serializable]
     public class StickySlot
     {
@@ -52,21 +38,14 @@ namespace Firefighting.Haptics.Stickies
         [Tooltip("Part of the Sticky's BLE name or address (case-insensitive). Leave empty to take the next feedback Sticky that is switched on, in slot order.")]
         public string deviceFilter = "";
 
-        [Tooltip("Body site the Sticky is taped to. Wall distance is measured from this bone of the local avatar.")]
-        public StickyBodySite bodySite = StickyBodySite.Chest;
-        [Tooltip("Used when Body Site is Custom Transform.")]
-        public Transform customAnchor;
-
-        [Tooltip("Which way this Sticky senses walls, relative to the body's facing (not the head's).")]
-        public WallSenseDirection direction = WallSenseDirection.Forward;
-        [Range(-180f, 180f), Tooltip("Degrees clockwise from body forward, for Custom Yaw.")]
-        public float customYaw;
-        [Range(0f, 90f), Tooltip("Half-width of the fan of rays around the sensing direction.")]
-        public float fanHalfAngle = 35f;
+        [Tooltip("Hand the Sticky is taped to.")]
+        public StickyHand hand = StickyHand.Left;
+        [Tooltip("Where on the hand it is taped, in metres from the wrist with the palm facing down: x = to the right, y = out of the back of the hand, z = toward the fingertips. Wall distance is measured from this point.")]
+        public Vector3 offset = new Vector3(0f, 0.03f, 0.07f);
 
         [Range(0, 254), Tooltip("Motor on the feedback Sticky. 0 for single-motor boards.")]
         public int motorId;
-        [Range(0f, 1f), Tooltip("Per-participant comfort scaling for this site.")]
+        [Range(0f, 1f), Tooltip("Per-participant comfort scaling for this Sticky.")]
         public float intensityScale = 1f;
 
         [Header("Live (read only)")]
@@ -84,42 +63,47 @@ namespace Firefighting.Haptics.Stickies
     public class ProximityZone
     {
         public string label = "Zone";
-        [Min(0.05f), Tooltip("Applies when the wall is closer than this (metres from the body site).")]
-        public float maxDistance = 0.6f;
+        [Min(0.02f), Tooltip("Applies when a virtual wall is closer than this (metres from the Sticky).")]
+        public float maxDistance = 0.3f;
         [Range(1, 2000)] public int pulseMs = 120;
-        [Range(0, 2000), Tooltip("Silence between pulses. In Continuous Proximity, 0 = continuous vibration.")]
-        public int gapMs = 120;
-        [Range(1, 10), Tooltip("Alert On Approach: pulses played once when this zone is entered.")]
+        [Range(0, 2000), Tooltip("Silence between pulses. 0 = unbroken vibration.")]
+        public int gapMs = 80;
+        [Range(1, 10), Tooltip("Alert On Approach only: pulses played once when this zone is entered.")]
         public int burstPulses = 1;
-        [Range(0, 255)] public int intensity = 180;
+        [Range(0, 255), Tooltip("Vibration strength at this zone's outer edge (and all through it when Stronger When Closer is off).")]
+        public int intensity = 180;
     }
 
     /// <summary>
-    /// Wall-proximity feedback through Sensorimotor Stickies (https://stickies.catherineyu.com).
+    /// Virtual-wall feedback through Sensorimotor Stickies (https://stickies.catherineyu.com), two
+    /// taped to each hand by default.
     ///
-    /// Each feedback Sticky taped to the participant is tied to a body site of their avatar and a
-    /// direction relative to their body (front, back, left, right, or all around). Every sensing
-    /// tick a small fan of rays is cast from that bone; the nearest wall hit picks a proximity
-    /// zone. With Alert On Approach (the default) entering a closer zone plays one short burst and
-    /// the Sticky then stays quiet, so a participant walking a corridor is not buzzed constantly.
-    /// Continuous Proximity keeps pulsing while a wall is near instead.
+    /// Every sensing tick, each Sticky looks for wall colliders around its own position on the
+    /// tracked hand. The distance to the nearest one picks a proximity zone: gentle vibration when
+    /// a wall is near, stronger the closer it gets, silence when none is in range. Only colliders
+    /// of the virtual house count. Stickies have no colliders and never sense each other, hands,
+    /// furniture, or the real room.
     ///
-    /// The firmware plays a whole pulse train from one Motor Command, so this writes rarely, and a
-    /// dropped link never leaves a motor buzzing for longer than one burst or Pattern Window.
+    /// Vibration is sent as single short pulses that end before the next one starts, so each pulse
+    /// carries the strength for the current distance, and a dropped link never leaves a motor
+    /// buzzing for longer than one pulse.
     ///
     /// Put it on any GameObject in the scene (Tools > Stickies > Add Wall Proximity Haptics). It
-    /// finds the local XR Origin and Normcore avatar by itself and does nothing on monitor or
-    /// commander clients.
+    /// finds the local player's hands by itself (HandTrackingAvatarTarget, so it works with
+    /// controllers and with hand tracking) and does nothing on monitor or commander clients.
     /// </summary>
     [AddComponentMenu("Firefighting/Stickies Wall Proximity Haptics")]
-    [DefaultExecutionOrder(10050)] // after VRIK and BodyAnchor, so bones are this frame's pose
+    [DefaultExecutionOrder(10050)] // after HandTrackingAvatarTarget, so hands are in this frame's pose
     public sealed class WallProximityHaptics : MonoBehaviour
     {
-        private const float RigSearchInterval = 1f;
+        private const float HandSearchInterval = 1f;
+        private const float MissingHandsWarningDelay = 10f;
         private const float ReconnectDelay = 3f;
         private const float ScanToggleCooldown = 6f; // Android blocks more than 5 scan starts per 30 s
         private const float ContinuousLead = 0.06f;
-        private const int MaxRaysPerSlot = 24;
+        private const float RetryDelay = 0.1f;
+        private const int DistanceSteps = 7; // halves the search range each step: 0.3 m -> 3 mm
+        private const int IgnoreRaycastLayer = 2, NoCollisionLayer = 7;
 
         [Header("Connection")]
         [SerializeField] private StickyTransportMode transport = StickyTransportMode.Auto;
@@ -128,46 +112,46 @@ namespace Firefighting.Haptics.Stickies
         [SerializeField] private int bridgePort = 47800;
         [SerializeField, Tooltip("Keep Bluetooth links when scenes change. Only works on its own root GameObject.")]
         private bool keepAcrossScenes = true;
-        [SerializeField, Tooltip("When a Sticky connects it pulses (slot number) times, so you can check it is on the right body site.")]
+        [SerializeField, Tooltip("When a Sticky connects it pulses (slot number) times, so you can check it is in the right place.")]
         private bool identifyOnConnect = true;
 
-        [Header("Stickies on the body")]
+        [Header("Stickies on the hands")]
         [SerializeField] private List<StickySlot> slots = DefaultSlots();
-        [SerializeField, Tooltip("Optional. Headset transform to use instead of finding the XR Origin camera (desktop rigs, tests).")]
-        private Transform headOverride;
+        [SerializeField, Tooltip("Optional. Use this transform as the left hand instead of finding the tracked one (desktop rigs, tests). +Z toward the fingertips, +Y out of the back of the hand.")]
+        private Transform leftHandOverride;
+        [SerializeField, Tooltip("Optional. Use this transform as the right hand instead of finding the tracked one.")]
+        private Transform rightHandOverride;
 
-        [Header("What counts as a wall")]
-        [SerializeField, Tooltip("A collider counts when it or a parent has one of these names. The house generator combines walls into objects named Walls.")]
+        [Header("What counts as a virtual wall")]
+        [SerializeField, Tooltip("A solid collider counts when it or a parent has one of these names. The house generator combines walls into objects named Walls.")]
         private string[] wallObjectNames = { "Walls" };
-        [SerializeField] private bool doorsCountAsWalls = true;
+        [SerializeField, Tooltip("Doors with an enabled, solid collider count too.")]
+        private bool doorsCountAsWalls = true;
         [SerializeField] private string[] doorObjectNames = { "Door", "Door(Clone)", "Door_Interior", "Door_Interior(Clone)" };
-        [SerializeField, Tooltip("Anything on these layers also counts as a wall.")]
+        [SerializeField, Tooltip("Anything solid on these layers also counts as a wall.")]
         private LayerMask extraWallLayers;
-        [SerializeField, Tooltip("Fallback for scenes without named walls: any static, roughly vertical surface counts (includes furniture sides).")]
-        private bool anyVerticalStaticSurface;
+        [SerializeField, Tooltip("Never counts as a wall. NoCollision holds FireProfileController's fire hitboxes, which can be as big as the whole room.")]
+        private LayerMask ignoredLayers = (1 << IgnoreRaycastLayer) | (1 << NoCollisionLayer);
 
         [Header("Sensing")]
-        [SerializeField, Min(0.5f)] private float senseRange = 2f;
-        [SerializeField, Range(1, 9)] private int raysPerFan = 5;
-        [SerializeField, Range(4, MaxRaysPerSlot)] private int raysAllAround = 12;
         [SerializeField, Range(5f, 90f)] private float senseRateHz = 30f;
 
         [Header("Feedback")]
         [SerializeField] private bool hapticsEnabled = true;
-        [SerializeField] private StickyFeedbackStyle feedbackStyle = StickyFeedbackStyle.AlertOnApproach;
-        [SerializeField, Min(0f), Tooltip("Alert On Approach: repeat the burst every this many seconds while the wall stays in the zone. 0 = only once per approach.")]
-        private float remindEverySeconds;
+        [SerializeField] private StickyFeedbackStyle feedbackStyle = StickyFeedbackStyle.ContinuousProximity;
         [SerializeField, Range(0f, 1f)] private float masterIntensity = 1f;
         [SerializeField] private List<ProximityZone> zones = DefaultZones();
+        [SerializeField, Tooltip("Continuous Proximity: strength rises smoothly from each zone's edge to the next nearer zone's. Off = one fixed strength per zone.")]
+        private bool strongerWhenCloser = true;
         [SerializeField, Min(0f), Tooltip("Extra distance needed to drop to a farther zone, to stop flicker at a boundary.")]
-        private float hysteresis = 0.05f;
-        [SerializeField, Range(0.3f, 3f), Tooltip("Continuous Proximity: how long each pattern sent to a Sticky lasts before it is renewed.")]
-        private float patternWindowSeconds = 1f;
+        private float hysteresis = 0.02f;
+        [SerializeField, Min(0f), Tooltip("Alert On Approach: repeat the burst every this many seconds while the wall stays in the zone. 0 = only once per approach.")]
+        private float remindEverySeconds;
 
         [Header("Debug")]
-        [SerializeField] private bool logZoneChanges = true;
+        [SerializeField] private bool logZoneChanges;
         [SerializeField] private bool logSimulatedWrites;
-        [SerializeField] private bool drawRaysInSceneView = true;
+        [SerializeField] private bool drawInSceneView = true;
         [SerializeField, Tooltip("Live transport status (read only).")]
         private string transportStatus = "";
 
@@ -198,27 +182,24 @@ namespace Firefighting.Haptics.Stickies
             public string address;
             public bool ready;
             public int zone = -1;
-            public float patternEndsAt;
+            public float nextPulseAt;
             public float nextReminderAt;
             public float identifyEndsAt;
             public float lastConnectAttempt = float.NegativeInfinity;
             public float distance = float.PositiveInfinity;
-            public Vector3 origin;
-            public readonly Vector3[] rayEnds = new Vector3[MaxRaysPerSlot];
-            public readonly bool[] rayHits = new bool[MaxRaysPerSlot];
-            public int rayCount;
+            public bool tracked;
+            public Vector3 position;
         }
 
         private IStickyTransport link;
         private readonly List<SlotRuntime> runtime = new();
-        private readonly RaycastHit[] hits = new RaycastHit[32];
         private readonly Dictionary<Collider, bool> wallCache = new();
+        private Collider[] overlaps = new Collider[64];
 
-        private XROrigin rig;
-        private Transform head;
-        private VRIK body;
+        private HandTrackingAvatarTarget leftHand, rightHand;
         private float now;
-        private float nextRigSearch;
+        private float nextHandSearch;
+        private float handsMissingSince = float.NaN;
         private float nextSense;
         private bool scanning;
         private float lastScanToggle = float.NegativeInfinity;
@@ -272,17 +253,15 @@ namespace Firefighting.Haptics.Stickies
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             wallCache.Clear();
-            rig = null;
-            head = null;
-            body = null;
-            nextRigSearch = 0f;
+            leftHand = null;
+            rightHand = null;
+            nextHandSearch = 0f;
+            handsMissingSince = float.NaN;
         }
 
         private void OnValidate()
         {
             zones.Sort((a, b) => a.maxDistance.CompareTo(b.maxDistance));
-            float farthest = zones.Count > 0 ? zones[zones.Count - 1].maxDistance : 0f;
-            senseRange = Mathf.Max(senseRange, farthest + hysteresis + 0.1f);
         }
 
         private void LateUpdate() => Tick(Time.unscaledTime);
@@ -293,7 +272,7 @@ namespace Firefighting.Haptics.Stickies
         {
             now = time;
 
-            // Observer clients (desktop monitor, commander) have no body to put Stickies on.
+            // Observer clients (desktop monitor, commander) have no hands to put Stickies on.
             if (MonitorMode.IsActive) return;
 
             if (link == null) StartTransport();
@@ -303,10 +282,10 @@ namespace Firefighting.Haptics.Stickies
             SyncRuntime();
             ManageConnections();
 
-            if (now >= nextRigSearch && (head == null || body == null))
+            if (now >= nextHandSearch && HandsMissing)
             {
-                nextRigSearch = now + RigSearchInterval;
-                FindRig();
+                nextHandSearch = now + HandSearchInterval;
+                FindHands();
             }
 
             if (now >= nextSense)
@@ -481,175 +460,119 @@ namespace Firefighting.Haptics.Stickies
                    (device.Address ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        // ------------------------------------------------------------------ body and walls
+        // ------------------------------------------------------------------ hands and virtual walls
 
-        private void FindRig()
+        private bool HandsMissing =>
+            (leftHandOverride == null && leftHand == null) || (rightHandOverride == null && rightHand == null);
+
+        /// <summary>Finds the local player's hand targets. Only the scene's own XR rig has them;
+        /// other players' avatars do not.</summary>
+        private void FindHands()
         {
-            if (headOverride != null)
+            foreach (HandTrackingAvatarTarget target in FindObjectsByType<HandTrackingAvatarTarget>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
             {
-                head = headOverride;
-            }
-            else if (head == null)
-            {
-                foreach (XROrigin origin in FindObjectsByType<XROrigin>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
-                {
-                    if (origin.Camera == null || !origin.Camera.isActiveAndEnabled) continue;
-                    rig = origin;
-                    head = origin.Camera.transform;
-                    // Prefer the walking rig (the one with a CharacterController).
-                    if (origin.GetComponentInChildren<CharacterController>() != null) break;
-                }
+                if (target.IsLeftHand) leftHand = target;
+                else rightHand = target;
             }
 
-            if (body == null)
+            if (!HandsMissing)
             {
-                foreach (RealtimeAvatarManager manager in FindObjectsByType<RealtimeAvatarManager>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
-                {
-                    if (manager.localAvatar == null) continue;
-                    body = manager.localAvatar.GetComponentInChildren<VRIK>(true);
-                    if (body != null) break;
-                }
-                if (body == null && rig != null)
-                    body = rig.GetComponentInChildren<VRIK>(true);
-                if (body == null && headOverride != null)
-                    body = headOverride.root.GetComponentInChildren<VRIK>(true);
+                handsMissingSince = float.NaN;
+            }
+            else if (float.IsNaN(handsMissingSince))
+            {
+                handsMissingSince = now;
+            }
+            else if (now - handsMissingSince > MissingHandsWarningDelay)
+            {
+                handsMissingSince = float.PositiveInfinity; // warn once
+                Debug.LogWarning("[Stickies] No tracked hands (HandTrackingAvatarTarget) in this scene, so some Stickies stay silent.", this);
             }
         }
 
-        private bool TryGetBodyForward(out Vector3 forward)
+        /// <summary>Pose of the participant's hand: +Z toward the fingertips, +Y out of the back of
+        /// the hand. False while the hand is not tracked.</summary>
+        private bool TryGetHand(StickyHand hand, out Vector3 position, out Quaternion rotation)
         {
-            forward = Vector3.zero;
-            Transform reference = body != null && body.references.root != null ? body.references.root : head;
-            if (reference == null) return false;
+            Transform fixedHand = hand == StickyHand.Left ? leftHandOverride : rightHandOverride;
+            if (fixedHand != null)
+            {
+                fixedHand.GetPositionAndRotation(out position, out rotation);
+                return fixedHand.gameObject.activeInHierarchy;
+            }
 
-            forward = Vector3.ProjectOnPlane(reference.forward, Vector3.up);
-            if (forward.sqrMagnitude < 1e-4f) // looking straight down
-                forward = Vector3.ProjectOnPlane(reference.up, Vector3.up);
-            if (forward.sqrMagnitude < 1e-4f) return false;
-            forward.Normalize();
+            HandTrackingAvatarTarget target = hand == StickyHand.Left ? leftHand : rightHand;
+            if (target == null || !target.isActiveAndEnabled || !target.IsTracked)
+            {
+                position = Vector3.zero;
+                rotation = Quaternion.identity;
+                return false;
+            }
+
+            position = target.transform.position;
+            rotation = target.HandRotation;
             return true;
-        }
-
-        private Vector3 SitePosition(StickySlot slot, Vector3 forward)
-        {
-            if (slot.bodySite == StickyBodySite.CustomTransform && slot.customAnchor != null)
-                return slot.customAnchor.position;
-
-            Transform bone = Bone(slot.bodySite);
-            if (bone != null) return bone.position;
-
-            // No avatar yet: estimate from the headset.
-            Vector3 headPosition = head.position;
-            Vector3 right = Vector3.Cross(Vector3.up, forward);
-            return slot.bodySite switch
-            {
-                StickyBodySite.Head => headPosition,
-                StickyBodySite.Pelvis => headPosition + Vector3.down * 0.7f,
-                StickyBodySite.LeftShoulder or StickyBodySite.LeftUpperArm or StickyBodySite.LeftForearm or StickyBodySite.LeftHand
-                    => headPosition + Vector3.down * 0.4f - right * 0.2f,
-                StickyBodySite.RightShoulder or StickyBodySite.RightUpperArm or StickyBodySite.RightForearm or StickyBodySite.RightHand
-                    => headPosition + Vector3.down * 0.4f + right * 0.2f,
-                StickyBodySite.LeftThigh => headPosition + Vector3.down * 0.95f - right * 0.1f,
-                StickyBodySite.RightThigh => headPosition + Vector3.down * 0.95f + right * 0.1f,
-                StickyBodySite.LeftCalf => headPosition + Vector3.down * 1.3f - right * 0.1f,
-                StickyBodySite.RightCalf => headPosition + Vector3.down * 1.3f + right * 0.1f,
-                _ => headPosition + Vector3.down * 0.35f,
-            };
-        }
-
-        private Transform Bone(StickyBodySite site)
-        {
-            if (body == null) return null;
-            VRIK.References r = body.references;
-            return site switch
-            {
-                StickyBodySite.Chest or StickyBodySite.UpperBack => r.chest != null ? r.chest : r.spine,
-                StickyBodySite.Pelvis => r.pelvis,
-                StickyBodySite.Head => r.head,
-                StickyBodySite.LeftShoulder => r.leftShoulder != null ? r.leftShoulder : r.leftUpperArm,
-                StickyBodySite.LeftUpperArm => r.leftUpperArm,
-                StickyBodySite.LeftForearm => r.leftForearm,
-                StickyBodySite.LeftHand => r.leftHand,
-                StickyBodySite.RightShoulder => r.rightShoulder != null ? r.rightShoulder : r.rightUpperArm,
-                StickyBodySite.RightUpperArm => r.rightUpperArm,
-                StickyBodySite.RightForearm => r.rightForearm,
-                StickyBodySite.RightHand => r.rightHand,
-                StickyBodySite.LeftThigh => r.leftThigh,
-                StickyBodySite.LeftCalf => r.leftCalf,
-                StickyBodySite.RightThigh => r.rightThigh,
-                StickyBodySite.RightCalf => r.rightCalf,
-                _ => null,
-            };
         }
 
         private void Sense()
         {
-            Vector3 forward = default;
-            bool hasBody = head != null && TryGetBodyForward(out forward);
-
             for (int i = 0; i < slots.Count; i++)
             {
                 StickySlot slot = slots[i];
                 SlotRuntime state = runtime[i];
                 state.distance = float.PositiveInfinity;
-                state.rayCount = 0;
-                if (!slot.enabled || !hasBody)
+                state.tracked = false;
+                if (slot.enabled && TryGetHand(slot.hand, out Vector3 hand, out Quaternion rotation))
                 {
-                    slot.wallDistance = state.distance;
-                    continue;
-                }
-
-                state.origin = SitePosition(slot, forward);
-                if (slot.direction == WallSenseDirection.AllAround)
-                {
-                    int count = Mathf.Clamp(raysAllAround, 4, MaxRaysPerSlot);
-                    for (int k = 0; k < count; k++)
-                        CastRay(state, Quaternion.AngleAxis(360f * k / count, Vector3.up) * forward);
-                }
-                else
-                {
-                    float center = slot.direction switch
-                    {
-                        WallSenseDirection.Back => 180f,
-                        WallSenseDirection.Left => -90f,
-                        WallSenseDirection.Right => 90f,
-                        WallSenseDirection.CustomYaw => slot.customYaw,
-                        _ => 0f,
-                    };
-                    int count = Mathf.Clamp(raysPerFan, 1, MaxRaysPerSlot);
-                    for (int k = 0; k < count; k++)
-                    {
-                        float offset = count == 1 ? 0f : Mathf.Lerp(-slot.fanHalfAngle, slot.fanHalfAngle, k / (count - 1f));
-                        CastRay(state, Quaternion.AngleAxis(center + offset, Vector3.up) * forward);
-                    }
+                    state.tracked = true;
+                    state.position = hand + rotation * slot.offset;
+                    state.distance = WallDistance(state.position);
                 }
                 slot.wallDistance = state.distance;
             }
         }
 
-        private void CastRay(SlotRuntime state, Vector3 direction)
+        /// <summary>Distance from a point to the nearest virtual wall collider, or infinity when
+        /// none is within the outermost zone.</summary>
+        private float WallDistance(Vector3 point)
         {
-            int mask = Physics.DefaultRaycastLayers | extraWallLayers.value;
-            int count = Physics.RaycastNonAlloc(state.origin, direction, hits, senseRange, mask, QueryTriggerInteraction.Ignore);
-            float nearest = float.PositiveInfinity;
-            for (int i = 0; i < count; i++)
-            {
-                RaycastHit hit = hits[i];
-                if (hit.distance < nearest && IsWall(hit))
-                    nearest = hit.distance;
-            }
+            if (zones.Count == 0) return float.PositiveInfinity;
 
-            int index = state.rayCount++;
-            bool hitWall = nearest < float.PositiveInfinity;
-            state.rayHits[index] = hitWall;
-            state.rayEnds[index] = state.origin + direction * (hitWall ? nearest : senseRange);
-            state.distance = Mathf.Min(state.distance, nearest);
+            // House walls are non-convex meshes, which Collider.ClosestPoint does not support, so
+            // shrink a sphere until it only just touches a wall. Unlike a raycast this also sees
+            // back faces and walls in every direction.
+            float far = zones[zones.Count - 1].maxDistance + hysteresis;
+            if (!WallWithin(point, far)) return float.PositiveInfinity;
+
+            float near = 0f;
+            for (int step = 0; step < DistanceSteps; step++)
+            {
+                float middle = 0.5f * (near + far);
+                if (WallWithin(point, middle)) far = middle;
+                else near = middle;
+            }
+            return far;
         }
 
-        private bool IsWall(RaycastHit hit)
+        private bool WallWithin(Vector3 point, float radius)
         {
-            Collider collider = hit.collider;
-            if (collider == null) return false;
+            int mask = ~ignoredLayers.value | extraWallLayers.value;
+            int count;
+            while (true)
+            {
+                // Triggers are ignored: every Walls object also has a room-sized fire trigger.
+                count = Physics.OverlapSphereNonAlloc(point, radius, overlaps, mask, QueryTriggerInteraction.Ignore);
+                if (count < overlaps.Length) break;
+                overlaps = new Collider[overlaps.Length * 2]; // a full buffer may have left the wall out
+            }
+
+            for (int i = 0; i < count; i++)
+                if (IsWall(overlaps[i])) return true;
+            return false;
+        }
+
+        private bool IsWall(Collider collider)
+        {
             if ((extraWallLayers.value & (1 << collider.gameObject.layer)) != 0) return true;
 
             if (!wallCache.TryGetValue(collider, out bool named))
@@ -657,13 +580,7 @@ namespace Firefighting.Haptics.Stickies
                 named = HasWallName(collider.transform);
                 wallCache[collider] = named;
             }
-            if (named) return true;
-
-            if (!anyVerticalStaticSurface || Mathf.Abs(hit.normal.y) > 0.5f) return false;
-            if (rig != null && collider.transform.IsChildOf(rig.transform)) return false;
-            if (body != null && collider.transform.IsChildOf(body.transform.root)) return false;
-            Rigidbody attached = collider.attachedRigidbody;
-            return attached == null || attached.isKinematic;
+            return named;
         }
 
         private bool HasWallName(Transform t)
@@ -704,37 +621,28 @@ namespace Firefighting.Haptics.Stickies
                         state.nextReminderAt = now + remindEverySeconds;
                     }
                 }
-                else if (zone >= 0)
-                {
-                    SendPattern(i, zones[zone]);
-                }
-                else
+                else if (zone < 0)
                 {
                     Send(i, StickyProtocol.Stop((byte)slot.motorId));
-                    state.patternEndsAt = 0f;
+                    state.nextPulseAt = 0f;
                 }
 
                 if (logZoneChanges)
                     Debug.Log($"[Stickies] {slot.label}: {slot.zone} ({(float.IsInfinity(state.distance) ? "no wall" : state.distance.ToString("0.00") + " m")})", this);
                 ZoneChanged?.Invoke(slot, zone, state.distance);
-                return;
             }
 
             if (zone < 0) return;
 
-            if (alert)
+            if (!alert)
             {
-                if (remindEverySeconds > 0f && now >= state.nextReminderAt)
-                {
-                    PlayBurst(i, zones[zone]);
-                    state.nextReminderAt = now + remindEverySeconds;
-                }
-                return;
+                if (now >= state.nextPulseAt) SendPulse(i, zone);
             }
-
-            float lead = zones[zone].gapMs == 0 ? ContinuousLead : 0f;
-            if (now >= state.patternEndsAt - lead)
-                SendPattern(i, zones[zone]);
+            else if (remindEverySeconds > 0f && now >= state.nextReminderAt)
+            {
+                PlayBurst(i, zones[zone]);
+                state.nextReminderAt = now + remindEverySeconds;
+            }
         }
 
         /// <summary>Nearest zone containing the distance, holding the current zone until the wall is
@@ -755,26 +663,39 @@ namespace Firefighting.Haptics.Stickies
             return raw;
         }
 
-        private int Intensity(int i, ProximityZone zone) =>
-            Mathf.RoundToInt(zone.intensity * masterIntensity * slots[i].intensityScale);
+        /// <summary>Vibration strength for a slot: its zone's, rising to the next nearer zone's on the
+        /// way in when Stronger When Closer is on.</summary>
+        private int Strength(int i, int zone)
+        {
+            float strength = zones[zone].intensity;
+            if (strongerWhenCloser && zone > 0)
+            {
+                ProximityZone nearer = zones[zone - 1];
+                float outward = Mathf.InverseLerp(nearer.maxDistance, zones[zone].maxDistance, runtime[i].distance);
+                strength = Mathf.Lerp(nearer.intensity, strength, outward);
+            }
+            return Scaled(i, strength);
+        }
+
+        private int Scaled(int i, float strength) =>
+            Mathf.RoundToInt(strength * masterIntensity * slots[i].intensityScale);
 
         /// <summary>Alert On Approach: one short pulse train, played once.</summary>
         private void PlayBurst(int i, ProximityZone zone)
         {
-            Send(i, StickyProtocol.Play((byte)slots[i].motorId, zone.pulseMs, zone.burstPulses, zone.gapMs, Intensity(i, zone)));
+            Send(i, StickyProtocol.Play((byte)slots[i].motorId, zone.pulseMs, zone.burstPulses, zone.gapMs, Scaled(i, zone.intensity)));
         }
 
-        /// <summary>Continuous Proximity: about one Pattern Window of pulses, renewed while in the zone.</summary>
-        private void SendPattern(int i, ProximityZone zone)
+        /// <summary>Continuous Proximity: one pulse at the strength for the current distance. The
+        /// docs do not say what a Play does to one still running, so pulses never overlap (except
+        /// with a gap of 0, where each is renewed just before it ends).</summary>
+        private void SendPulse(int i, int zone)
         {
-            SlotRuntime state = runtime[i];
-            int periodMs = Mathf.Max(1, zone.pulseMs + zone.gapMs);
-            int count = Mathf.Clamp(Mathf.RoundToInt(patternWindowSeconds * 1000f / periodMs), 1, 255);
-
-            byte[] command = StickyProtocol.Play((byte)slots[i].motorId, zone.pulseMs, count, zone.gapMs, Intensity(i, zone));
-            state.patternEndsAt = Send(i, command)
-                ? now + count * periodMs / 1000f
-                : now + 0.2f; // not accepted; retry shortly
+            ProximityZone band = zones[zone];
+            byte[] command = StickyProtocol.Play((byte)slots[i].motorId, band.pulseMs, 1, band.gapMs, Strength(i, zone));
+            float period = (band.pulseMs + band.gapMs) / 1000f;
+            if (band.gapMs == 0) period = Mathf.Max(period - ContinuousLead, 0.5f * period);
+            runtime[i].nextPulseAt = now + (Send(i, command) ? period : RetryDelay);
         }
 
         private bool Send(int i, byte[] payload)
@@ -808,7 +729,7 @@ namespace Firefighting.Haptics.Stickies
                 if (!state.ready) continue;
                 Send(i, StickyProtocol.Stop((byte)slots[i].motorId));
                 state.zone = -1;
-                state.patternEndsAt = 0f;
+                state.nextPulseAt = 0f;
                 slots[i].zone = "None";
             }
         }
@@ -837,44 +758,40 @@ namespace Firefighting.Haptics.Stickies
             Debug.Log("[Stickies] Assignments cleared. Switch Stickies on one at a time, in slot order.", this);
         }
 
+        /// <summary>Two Stickies on each hand: one on the palm, one on the back.</summary>
         private static List<StickySlot> DefaultSlots() => new()
         {
-            new StickySlot { label = "Chest (walls ahead)", bodySite = StickyBodySite.Chest, direction = WallSenseDirection.Forward, fanHalfAngle = 35f },
-            new StickySlot { label = "Upper back (walls behind)", bodySite = StickyBodySite.UpperBack, direction = WallSenseDirection.Back, fanHalfAngle = 35f },
-            new StickySlot { label = "Left upper arm (walls left)", bodySite = StickyBodySite.LeftUpperArm, direction = WallSenseDirection.Left, fanHalfAngle = 50f },
-            new StickySlot { label = "Right upper arm (walls right)", bodySite = StickyBodySite.RightUpperArm, direction = WallSenseDirection.Right, fanHalfAngle = 50f },
+            new StickySlot { label = "Left palm", hand = StickyHand.Left, offset = new Vector3(0f, -0.03f, 0.07f) },
+            new StickySlot { label = "Left back of hand", hand = StickyHand.Left, offset = new Vector3(0f, 0.03f, 0.07f) },
+            new StickySlot { label = "Right palm", hand = StickyHand.Right, offset = new Vector3(0f, -0.03f, 0.07f) },
+            new StickySlot { label = "Right back of hand", hand = StickyHand.Right, offset = new Vector3(0f, 0.03f, 0.07f) },
         };
 
-        /// <summary>Two cues: a gentle single buzz when a wall is within reach, three quick strong
-        /// pulses at contact. Nothing farther than 0.6 m, so walking a corridor stays quiet.</summary>
+        /// <summary>Gentle vibration from 30 cm, full strength from 10 cm.</summary>
         private static List<ProximityZone> DefaultZones() => new()
         {
-            new ProximityZone { label = "Touching", maxDistance = 0.3f, pulseMs = 70, gapMs = 70, burstPulses = 3, intensity = 255 },
-            new ProximityZone { label = "Near", maxDistance = 0.6f, pulseMs = 150, gapMs = 450, burstPulses = 1, intensity = 170 },
+            new ProximityZone { label = "Close", maxDistance = 0.1f, pulseMs = 120, gapMs = 80, burstPulses = 3, intensity = 255 },
+            new ProximityZone { label = "Near", maxDistance = 0.3f, pulseMs = 120, gapMs = 80, burstPulses = 1, intensity = 110 },
         };
 
 #if UNITY_EDITOR
         private void OnDrawGizmos()
         {
-            if (!drawRaysInSceneView || !Application.isPlaying) return;
+            if (!drawInSceneView || !Application.isPlaying || zones.Count == 0) return;
             for (int i = 0; i < slots.Count && i < runtime.Count; i++)
             {
                 SlotRuntime state = runtime[i];
-                if (state.rayCount == 0) continue;
-                Color color = state.zone switch
+                if (!state.tracked) continue;
+                Gizmos.color = state.zone switch
                 {
                     0 => Color.red,
                     1 => new Color(1f, 0.6f, 0f),
                     -1 => new Color(0.3f, 0.9f, 0.4f),
                     _ => Color.yellow,
                 };
-                for (int k = 0; k < state.rayCount; k++)
-                {
-                    Gizmos.color = state.rayHits[k] ? color : new Color(color.r, color.g, color.b, 0.25f);
-                    Gizmos.DrawLine(state.origin, state.rayEnds[k]);
-                    if (state.rayHits[k]) Gizmos.DrawWireSphere(state.rayEnds[k], 0.03f);
-                }
-                UnityEditor.Handles.Label(state.origin + Vector3.up * 0.1f,
+                Gizmos.DrawSphere(state.position, 0.015f);
+                Gizmos.DrawWireSphere(state.position, Mathf.Min(state.distance, zones[zones.Count - 1].maxDistance));
+                UnityEditor.Handles.Label(state.position + Vector3.up * 0.05f,
                     $"{slots[i].label}\n{(float.IsInfinity(state.distance) ? "-" : state.distance.ToString("0.00") + " m")} {slots[i].zone}");
             }
         }

@@ -109676,6 +109676,140 @@ MeshCollider:
   m_Convex: 0
   m_CookingOptions: 30
   m_Mesh: {fileID: 4300000, guid: 45de768c225f1bb4f99b6dce8cd21d20, type: 3}
+--- !u!1 &1168934785
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1168934787}
+  - component: {fileID: 1168934786}
+  m_Layer: 0
+  m_Name: Stickies Wall Haptics
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1168934786
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1168934785}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b91d71b3485bc0b47b38c1c8a506641c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  transport: 0
+  bridgeHost: 127.0.0.1
+  bridgePort: 47800
+  keepAcrossScenes: 1
+  identifyOnConnect: 1
+  slots:
+  - label: Left palm
+    enabled: 1
+    deviceFilter: 
+    hand: 0
+    offset: {x: 0, y: -0.03, z: 0.07}
+    motorId: 0
+    intensityScale: 1
+    assignedDevice: 
+    connection: 
+    wallDistance: Infinity
+    zone: 
+  - label: Left back of hand
+    enabled: 1
+    deviceFilter: 
+    hand: 0
+    offset: {x: 0, y: 0.03, z: 0.07}
+    motorId: 0
+    intensityScale: 1
+    assignedDevice: 
+    connection: 
+    wallDistance: Infinity
+    zone: 
+  - label: Right palm
+    enabled: 1
+    deviceFilter: 
+    hand: 1
+    offset: {x: 0, y: -0.03, z: 0.07}
+    motorId: 0
+    intensityScale: 1
+    assignedDevice: 
+    connection: 
+    wallDistance: Infinity
+    zone: 
+  - label: Right back of hand
+    enabled: 1
+    deviceFilter: 
+    hand: 1
+    offset: {x: 0, y: 0.03, z: 0.07}
+    motorId: 0
+    intensityScale: 1
+    assignedDevice: 
+    connection: 
+    wallDistance: Infinity
+    zone: 
+  leftHandOverride: {fileID: 0}
+  rightHandOverride: {fileID: 0}
+  wallObjectNames:
+  - Walls
+  doorsCountAsWalls: 1
+  doorObjectNames:
+  - Door
+  - Door(Clone)
+  - Door_Interior
+  - Door_Interior(Clone)
+  extraWallLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  ignoredLayers:
+    serializedVersion: 2
+    m_Bits: 132
+  senseRateHz: 30
+  hapticsEnabled: 1
+  feedbackStyle: 0
+  masterIntensity: 1
+  zones:
+  - label: Close
+    maxDistance: 0.1
+    pulseMs: 120
+    gapMs: 80
+    burstPulses: 3
+    intensity: 255
+  - label: Near
+    maxDistance: 0.3
+    pulseMs: 120
+    gapMs: 80
+    burstPulses: 1
+    intensity: 110
+  strongerWhenCloser: 1
+  hysteresis: 0.02
+  remindEverySeconds: 0
+  logZoneChanges: 0
+  logSimulatedWrites: 0
+  drawInSceneView: 1
+  transportStatus: 
+--- !u!4 &1168934787
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1168934785}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1001 &1170017276
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -214332,3 +214466,4 @@ SceneRoots:
   - {fileID: 1124687603}
   - {fileID: 645380017}
   - {fileID: 7990111921957461878}
+  - {fileID: 1168934787}

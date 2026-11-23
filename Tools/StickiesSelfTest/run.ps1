@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Copies the Stickies scripts and Assets/Scripts/Editor/StickiesSelfTest.cs into a small
-  throwaway Unity project under %TEMP% (with stand-ins for VRIK, Normcore and XR Origin from
+  throwaway Unity project under %TEMP% (with stand-ins for the hand target and monitor mode from
   Stubs.cs), runs StickiesSelfTest.RunBatch there, and prints the PASS/FAIL lines.
   It never opens this project, so it works while the Editor is open. The first run takes about a
   minute to create the project; later runs reuse it.

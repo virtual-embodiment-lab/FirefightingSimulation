@@ -5,7 +5,8 @@ Bluetooth and takes motor commands from Unity over UDP. Use it to test wall-prox
 the Editor (including Quest Link), or to drive the Stickies from a PC while a standalone Quest
 runs the simulation.
 
-Requires Windows 10 (2004) or later with Bluetooth LE, and the .NET 10 SDK.
+Requires Windows 10 (2004) or later with Bluetooth LE switched on, and the .NET 8 SDK or newer. The
+first build downloads one Microsoft package (about 50 MB).
 
 ```bash
 # Editor on this PC (listens on 127.0.0.1:47800)

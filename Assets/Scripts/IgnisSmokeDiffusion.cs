@@ -261,6 +261,10 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     [Min(0f)]
     public float fadeSeconds = 8f;
 
+    [Tooltip("Seconds the lingering smoke takes to fade away after its fire goes out: it thins out the whole time and is gone at the end. 0 fades it over Fade Seconds, like the plume.")]
+    [Min(0f)]
+    public float lingeringFadeSeconds = 0f;
+
     [Tooltip("Extra fade delay, in seconds, given to the volume that has traveled farthest.")]
     [Min(0f)]
     public float fadeDistanceDelay = 1.5f;
@@ -275,6 +279,10 @@ public class IgnisSmokeDiffusion : MonoBehaviour
 
     [Tooltip("Smoke effect for the plume over the fire. Leave empty to use Resources/Smoke/Only_smoke_plume.")]
     public GameObject plumeSmokePrefab;
+
+    [Tooltip("Size of the plume's particles, as a multiple of Smoke Particle Size. Up close every plume particle covers much of the view, so the GPU time grows with the square of this. Smaller reads as a narrower, more defined column. QuestPerformanceSettings lowers it on Quest. (The plume always runs full: even a fifth of its smoke rate still fills its 250 particles, so size is the lever.)")]
+    [Range(0.2f, 1f)]
+    public float plumeParticleSize = 1f;
 
     [Tooltip("The drifting volumes leave smoke behind them that lingers where it was put, instead of churning out new smoke all the time. A volume only adds smoke where the air does not hold enough yet, so the rooms fill evenly. Needs Contain Smoke. Off, every volume churns like the plume.")]
     public bool lingeringSmoke = true;
@@ -315,6 +323,14 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     [Range(0.1f, 1f)]
     public float doorwaySmoke = 0.6f;
 
+    [Tooltip("How thick the lingering smoke in the other rooms starts out, as a share of Other Room Smoke. Each place builds up from this to its full thickness over Other Room Build Up Seconds after the smoke reaches it, so the rest of the house thickens gradually. 1 fills it at once.")]
+    [Range(0.05f, 1f)]
+    public float otherRoomStartShare = 1f;
+
+    [Tooltip("Seconds the smoke in the other rooms takes, from when it reaches a place, to build up from Other Room Start Share to its full thickness. 0 fills it at once.")]
+    [Min(0f)]
+    public float otherRoomBuildUpSeconds = 0f;
+
     [Tooltip("How fast smoke moves through rooms other than the burning one, as a share of its speed in the burning room: the drifting volumes, the edge of the smoke and how quickly the smoke layer deepens there. The smoke creeps through the rest of the house.")]
     [Range(0.1f, 1f)]
     public float otherRoomSpeed = 0.6f;
@@ -324,9 +340,13 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     public float spreadingVolumes = 0.5f;
 
     [Header("Banking Down")]
-    [Tooltip("Height above the floor that the lowest smoke volumes settle to once the room has fully banked down. Their Ignis particles reach a little below this. Lower leaves less clear air at the floor.")]
+    [Tooltip("Height above the floor that the lowest smoke volumes settle to once the burning room has fully banked down. Their Ignis particles reach a little below this. Lower leaves less clear air at the floor.")]
     [Min(0f)]
     public float lowestSmokeHeight = 1.0f;
+
+    [Tooltip("The same as Lowest Smoke Height, for the rooms the smoke spreads to.")]
+    [Min(0f)]
+    public float otherRoomLowestSmokeHeight = 1.0f;
 
     [Tooltip("Seconds of burning for the smoke layer to grow from just under the ceiling down to Lowest Smoke Height.")]
     [Min(0.01f)]
@@ -963,6 +983,9 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         smoke.name = "IgnisSmoke_" + front.fire.name + "_" + front.volumes.Count + (plume ? "_Plume" : "");
         smoke.gameObject.SetActive(true);
         PrepareSmokeObject(smoke, plume, lingers);
+        // Ignis passes this to the effect when the volume ignites, after this.
+        if (plume)
+            smoke.smokeParticleSize *= plumeParticleSize;
 
         float authoredAlpha = Mathf.Max(0f, smoke.smokeAlpha);
         float authoredIntensity = Mathf.Max(0f, smoke.smokeColorIntensity);
@@ -986,6 +1009,30 @@ public class IgnisSmokeDiffusion : MonoBehaviour
             lingers = lingers,
             spreads = spreads
         });
+    }
+
+    /// <summary>
+    /// Changes Plume Particle Size, for the plumes already burning too. Their
+    /// particles take the new size as they are replaced, within seconds.
+    /// </summary>
+    public void SetPlumeParticleSize(float particleSize)
+    {
+        particleSize = Mathf.Clamp(particleSize, 0.2f, 1f);
+        for (int f = 0; f < fronts.Count; f++)
+        {
+            List<SmokeVolume> volumes = fronts[f].volumes;
+            for (int i = 0; i < volumes.Count; i++)
+            {
+                FlammableObject smoke = volumes[i].smoke;
+                if (!volumes[i].plume || smoke == null)
+                    continue;
+
+                smoke.smokeParticleSize = smoke.smokeParticleSize / plumeParticleSize * particleSize;
+                smoke.SetFireVFXFloat("SmokeParticleSize", smoke.smokeParticleSize);
+            }
+        }
+
+        plumeParticleSize = particleSize;
     }
 
     /// <summary>Whether the next lingering volume is one of the Spreading Volumes, so they come evenly spaced.</summary>
@@ -1312,8 +1359,12 @@ public class IgnisSmokeDiffusion : MonoBehaviour
                 }
                 else
                 {
-                    float progress = fadeSeconds <= 0f ? 1f : Mathf.Clamp01(elapsed / fadeSeconds);
-                    volume.alpha = DispersingAlpha(volume.fadeStartAlpha, progress);
+                    bool slow = volume.lingers && lingeringFadeSeconds > 0f;
+                    float seconds = slow ? lingeringFadeSeconds : fadeSeconds;
+                    float progress = seconds <= 0f ? 1f : Mathf.Clamp01(elapsed / seconds);
+                    volume.alpha = slow
+                        ? LingeringFadeAlpha(volume.fadeStartAlpha, progress)
+                        : DispersingAlpha(volume.fadeStartAlpha, progress);
                     if (progress >= 1f)
                     {
                         ReleaseVolume(volume);
@@ -1679,6 +1730,18 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         volume.smoke.RefreshSmokeAppearance();
     }
 
+    /// <summary>
+    /// The lingering smoke's slow fade after the fire is out: it falls with the
+    /// square of the time left, so it thins quickly at first and then lingers
+    /// as a faint haze. The room looks clear about two thirds of the way in;
+    /// a straight line would keep it thick for longer.
+    /// </summary>
+    static float LingeringFadeAlpha(float startingAlpha, float progress)
+    {
+        float left = 1f - Mathf.Clamp01(progress);
+        return Mathf.Max(0f, startingAlpha) * left * left;
+    }
+
     static float DispersingAlpha(float startingAlpha, float progress)
     {
         progress = Mathf.Clamp01(progress);
@@ -1937,12 +2000,27 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         return Mathf.Clamp01(since / seconds);
     }
 
+    /// <summary>
+    /// The share of its full smoke a cell may hold now: all of it in the
+    /// burning room; away from it, Other Room Start Share when the edge of the
+    /// smoke gets there, growing to all of it over Other Room Build Up Seconds.
+    /// </summary>
+    float BuildUp(FireFront front, int cell)
+    {
+        if (otherRoomBuildUpSeconds <= 0f || otherRoomStartShare >= 1f || !AwayFromFire(front.room, cell))
+            return 1f;
+
+        float since = front.burnSeconds - ArrivalSeconds(front.room, cell);
+        return Mathf.Lerp(otherRoomStartShare, 1f, Mathf.Clamp01(since / otherRoomBuildUpSeconds));
+    }
+
     /// <summary>Height of the bottom of the smoke layer over a cell.</summary>
     float LayerBottom(FireFront front, int cell)
     {
         RoomAir room = front.room;
         float top = room.ceilingY - VolumeTopClearance();
-        float lowest = Mathf.Min(top, room.floorY + lowestSmokeHeight);
+        float height = AwayFromFire(room, cell) ? otherRoomLowestSmokeHeight : lowestSmokeHeight;
+        float lowest = Mathf.Min(top, room.floorY + height);
         return Mathf.Lerp(top, lowest, Banked(front, cell));
     }
 
@@ -1954,7 +2032,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     bool NeedsSmoke(FireFront front, int cell, int band, float filled, float lead)
     {
         RoomAir room = front.room;
-        if (filled >= FillTarget(room, cell))
+        if (filled >= FillTarget(room, cell) * BuildUp(front, cell))
             return false;
         if (ArrivalSeconds(room, cell) > front.burnSeconds + lead)
             return false;

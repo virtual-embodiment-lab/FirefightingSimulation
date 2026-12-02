@@ -704,7 +704,9 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     /// the point's patch of floor, then building up over a few seconds, and only
     /// at heights the layer has banked down to, so a player who crouches under
     /// it gets out of the heat. Rooms away from the fire hold thinner smoke and
-    /// so are cooler, and once the fire is out the heat fades with the smoke.
+    /// so are cooler, and they warm up as their smoke builds up (Other Room
+    /// Start Share). Once the fire is out the heat fades over Fade Seconds,
+    /// like the plume: the hot gases cool well before the lingering haze clears.
     /// </summary>
     public float HotLayerExposure(Vector3 position)
     {
@@ -727,7 +729,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
                 continue;
 
             float arrival = Mathf.Clamp01(since / HeatArrivalSeconds);
-            float density = Mathf.Clamp01(FillTarget(room, cell) / Mathf.Max(1f, particlesPerCell));
+            float density = Mathf.Clamp01(FillTarget(room, cell) * BuildUp(front, cell) / Mathf.Max(1f, particlesPerCell));
             float bottom = LayerBottom(front, cell);
             float immersion = Mathf.SmoothStep(0f, 1f,
                 Mathf.InverseLerp(bottom - HeatBelowLayer, bottom + HeatIntoLayer, position.y));

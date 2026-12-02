@@ -426,6 +426,18 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     [Tooltip("World size of a generated OnlySmoke volume. Ignis emits through this whole box.")]
     public Vector3 generatedBlockScale = new Vector3(1.2f, 0.7f, 1.2f);
 
+    // Every enabled instance, so players can ask how hot the air around them is.
+    static readonly List<IgnisSmokeDiffusion> enabledInstances = new List<IgnisSmokeDiffusion>();
+
+    // The hot layer is felt over this band around its bottom: from a little
+    // under it (the layer's own edge is not sharp) to fully inside it.
+    const float HeatBelowLayer = 0.25f;
+    const float HeatIntoLayer = 0.5f;
+    // Seconds after the edge of the smoke reaches a patch for its heat to build up.
+    const float HeatArrivalSeconds = 4f;
+    // A head outside the fire's floor, by more than this, is on another floor.
+    const float HeatFloorMargin = 0.5f;
+
     readonly List<FireFront> fronts = new List<FireFront>();
     readonly RaycastHit[] boundaryHits = new RaycastHit[16];
     readonly RaycastHit[] castHits = new RaycastHit[32];
@@ -449,6 +461,8 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         public float savedSmokeAlpha;
         public float savedSmokeMultiplier;
         public float burnSeconds;
+        // When the fire last stopped burning, for the heat to fade with the smoke.
+        public float fadeStartTime;
         public float spawnCredit;
         public float flameOutput;
         public float farthestDistance;
@@ -640,9 +654,91 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         SmokeRoomClipVolumes.EdgeFade = wallFadeWidth;
     }
 
+    void OnEnable()
+    {
+        if (!enabledInstances.Contains(this))
+            enabledInstances.Add(this);
+    }
+
     void OnDisable()
     {
+        enabledInstances.Remove(this);
         ClearFronts();
+    }
+
+    /// <summary>
+    /// How hot the smoke makes the air at a point, 0 to 1, across every enabled
+    /// instance. See <see cref="HotLayerExposure"/>.
+    /// </summary>
+    public static float HotLayerExposureAt(Vector3 position)
+    {
+        float strongest = 0f;
+        for (int i = 0; i < enabledInstances.Count; i++)
+            strongest = Mathf.Max(strongest, enabledInstances[i].HotLayerExposure(position));
+        return strongest;
+    }
+
+    /// <summary>
+    /// How hot the smoke makes the air at a point, 0 to 1. It follows the same
+    /// layer the smoke volumes fill: nothing until the edge of the smoke reaches
+    /// the point's patch of floor, then building up over a few seconds, and only
+    /// at heights the layer has banked down to, so a player who crouches under
+    /// it gets out of the heat. Rooms away from the fire hold thinner smoke and
+    /// so are cooler, and once the fire is out the heat fades with the smoke.
+    /// </summary>
+    public float HotLayerExposure(Vector3 position)
+    {
+        float strongest = 0f;
+        for (int i = 0; i < fronts.Count; i++)
+        {
+            FireFront front = fronts[i];
+            RoomAir room = front.room;
+            if (room == null || room.spreadMeters == null || !front.originLocked)
+                continue;
+            if (position.y < room.floorY - HeatFloorMargin || position.y > room.ceilingY + HeatFloorMargin)
+                continue;
+
+            int cell = HeatCellAt(room, position);
+            if (cell < 0)
+                continue;
+
+            float since = front.burnSeconds - ArrivalSeconds(room, cell);
+            if (since <= 0f)
+                continue;
+
+            float arrival = Mathf.Clamp01(since / HeatArrivalSeconds);
+            float density = Mathf.Clamp01(FillTarget(room, cell) / Mathf.Max(1f, particlesPerCell));
+            float bottom = LayerBottom(front, cell);
+            float immersion = Mathf.SmoothStep(0f, 1f,
+                Mathf.InverseLerp(bottom - HeatBelowLayer, bottom + HeatIntoLayer, position.y));
+            float fade = front.burning
+                ? 1f
+                : 1f - Mathf.Clamp01((Time.time - front.fadeStartTime) / Mathf.Max(0.01f, fadeSeconds + fadeDistanceDelay));
+
+            strongest = Mathf.Max(strongest, arrival * density * immersion * fade);
+        }
+
+        return strongest;
+    }
+
+    /// <summary>
+    /// The open cell under a point, or the nearest neighboring one: a head over
+    /// a counter or table is above a cell that holds no air of its own.
+    /// </summary>
+    static int HeatCellAt(RoomAir room, Vector3 position)
+    {
+        int cell = CellAt(room, position);
+        if (cell >= 0)
+            return cell;
+
+        Vector2Int at = ToCell(room, position);
+        for (int k = 0; k < Neighbors.Length; k++)
+        {
+            if (room.cellIndex.TryGetValue(at + Neighbors[k], out int neighbor))
+                return neighbor;
+        }
+
+        return -1;
     }
 
     void Update()
@@ -827,6 +923,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
 
     void BeginFade(FireFront front)
     {
+        front.fadeStartTime = Time.time;
         float span = Mathf.Max(0.5f, front.farthestDistance);
         for (int i = 0; i < front.volumes.Count; i++)
         {

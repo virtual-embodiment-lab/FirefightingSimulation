@@ -1,13 +1,32 @@
-// Gives the local VR player a red edge vignette near fire, room smoke, or suppression steam.
+// Gives the local VR player a red edge vignette near fire, in the hot smoke layer, or in suppression steam.
 // Samples visible hazards and floor-relative headset height without changing shared gameplay state.
 using Ignis;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 
+/// <summary>
+/// Red edge vignette that tells the local player how hot the air around their head is.
+///
+/// The steady heat comes from the strongest of: a nearby fire, the room smoke of a
+/// <see cref="RoomSmokeController"/>, and the hot layer of the house-wide smoke
+/// (<see cref="IgnisSmokeDiffusion"/>), which only reaches a head the layer has banked
+/// down to. Up to Maximum Intensity.
+///
+/// Water on a fire turns to steam, which hits the player as a surge of heat on top of
+/// that: while steam rises near them it builds up over Steam Build Seconds, holds for
+/// Steam Heat Hold Seconds after the last puff, then cools over Steam Cool Seconds. The
+/// surge fills Steam Heat Share of whatever intensity the steady heat leaves, so it is
+/// felt even right next to the fire, and the vignette throbs with it. Fire and steam
+/// heat are strongest standing up and fade as the player gets low.
+/// </summary>
 [DisallowMultipleComponent]
 public sealed class PlayerHeatCue : MonoBehaviour
 {
+    // A steam puff counts as steam rising now for this long; puffs come every
+    // 0.06 s while water hits a fire, and remote ones are held for 0.25 s.
+    private const float SteamContactSeconds = 0.3f;
+
     [Header("Local Player")]
     [SerializeField] private Camera headsetCamera;
     [Tooltip("Optional on the scene's local XR Origin. Assign only when this rig also has a PlayerController for network ownership.")]
@@ -23,19 +42,35 @@ public sealed class PlayerHeatCue : MonoBehaviour
     [SerializeField, Min(0f)] private float floorGracePeriod = 0.3f;
 
     [Header("Hazard Sensing")]
+    [Tooltip("Distance from a fire at which its heat is no longer felt. Heat falls off slowly near the fire and quickly towards this edge.")]
     [SerializeField, Min(0.1f)] private float fireRange = 4f;
+    [Tooltip("Horizontal distance from a Room Smoke Controller zone at which its smoke is no longer felt.")]
     [SerializeField, Min(0.1f)] private float smokeRange = 5f;
-    [SerializeField, Min(0.1f)] private float steamRange = 3f;
+    [Tooltip("How hot the house-wide smoke layer (Ignis Smoke Diffusion) feels with the head fully inside it, relative to standing next to a fire.")]
+    [SerializeField, Range(0f, 1f)] private float smokeLayerHeat = 0.8f;
+    [Tooltip("Distance from rising steam at which its heat is no longer felt. Heat falls off slowly near the steam and quickly towards this edge.")]
+    [SerializeField, Min(0.1f)] private float steamRange = 5f;
     [SerializeField, Min(0.1f)] private float fireRefreshInterval = 1f;
 
     [Header("Vignette")]
     [SerializeField] private Color edgeColor = new Color(0.8f, 0.08f, 0.08f, 1f);
+    [Tooltip("Strongest vignette from fire and smoke heat alone. Steam heat adds on top of it.")]
     [SerializeField, Range(0f, 1f)] private float maximumIntensity = 0.32f;
-    [Tooltip("Maximum extra vignette intensity from nearby suppression steam at full head height.")]
-    [SerializeField, Range(0f, 1f)] private float steamIntensityBoost = 0.18f;
-    [Tooltip("Seconds the steam heat boost lingers after the last puff, before the vignette fades.")]
-    [SerializeField, Min(0.1f)] private float steamHeatHoldSeconds = 3f;
     [SerializeField, Range(0f, 1f)] private float edgeSmoothness = 0.65f;
+
+    [Header("Steam Heat Surge")]
+    [Tooltip("Share of the intensity left above the fire and smoke heat that full steam heat fills. At 1 a full surge drives the vignette to full intensity.")]
+    [SerializeField, Range(0f, 1f)] private float steamHeatShare = 0.7f;
+    [Tooltip("Seconds of steam rising nearby for its heat to build up to full. A short burst of water gives a smaller surge than steady spraying.")]
+    [SerializeField, Min(0.01f)] private float steamBuildSeconds = 1.2f;
+    [Tooltip("Seconds the steam heat stays at its peak after the last puff, before it cools.")]
+    [SerializeField, Min(0f)] private float steamHeatHoldSeconds = 3f;
+    [Tooltip("Seconds the steam heat takes to cool from full to nothing once the hold is over.")]
+    [SerializeField, Min(0.01f)] private float steamCoolSeconds = 2.5f;
+    [Tooltip("How much the vignette throbs during a steam surge, as a share of its intensity. 0 turns the throb off.")]
+    [SerializeField, Range(0f, 0.3f)] private float steamThrob = 0.08f;
+    [Tooltip("Throbs per second during a steam surge.")]
+    [SerializeField, Min(0.1f)] private float steamThrobRate = 1.4f;
     [SerializeField, Min(0.01f)] private float fadeInSeconds = 0.5f;
     [SerializeField, Min(0.01f)] private float fadeOutSeconds = 0.8f;
 
@@ -52,6 +87,9 @@ public sealed class PlayerHeatCue : MonoBehaviour
     private UniversalAdditionalCameraData cameraData;
     private int addedVolumeLayerBit;
     private float currentIntensity;
+    private float steamHeat;
+    private float lastSteamContactTime = float.NegativeInfinity;
+    private float throbPhase;
     private readonly RaycastHit[] surfaceHits = new RaycastHit[64];
 
     /// <summary>
@@ -82,15 +120,66 @@ public sealed class PlayerHeatCue : MonoBehaviour
         }
 
         float heightFactor = GetHeightFactor();
-        float hazardFactor = heightFactor > 0f ? GetHazardExposure() : 0f;
-        float steamFactor = heightFactor > 0f && steamIntensityBoost > 0f ? GetSteamExposure() : 0f;
-        float targetIntensity = heightFactor * Mathf.Clamp01(
-            maximumIntensity * hazardFactor + steamIntensityBoost * steamFactor);
+        float hazardFactor = heightFactor > 0f ? heightFactor * GetHazardExposure() : 0f;
+        float smokeLayerFactor = smokeLayerHeat > 0f
+            ? smokeLayerHeat * IgnisSmokeDiffusion.HotLayerExposureAt(headsetCamera.transform.position)
+            : 0f;
+        float steadyIntensity = maximumIntensity * Mathf.Max(hazardFactor, smokeLayerFactor);
+
+        UpdateSteamHeat();
+        float surge = heightFactor * steamHeat * steamHeatShare;
+        float targetIntensity = Mathf.Clamp01(steadyIntensity + (1f - steadyIntensity) * surge);
+
         float transitionSeconds = targetIntensity > currentIntensity ? fadeInSeconds : fadeOutSeconds;
         currentIntensity = Mathf.MoveTowards(currentIntensity, targetIntensity,
-            Time.deltaTime * Mathf.Max(maximumIntensity, currentIntensity) /
+            Time.deltaTime * Mathf.Max(maximumIntensity, currentIntensity, targetIntensity) /
             Mathf.Max(0.01f, transitionSeconds));
-        SetIntensity(currentIntensity);
+        SetIntensity(currentIntensity * Throb(surge));
+    }
+
+    /// <summary>
+    /// Builds the steam heat up while steam rises near the head, holds it after
+    /// the last puff, then lets it cool. Each puff only raises it towards how
+    /// close that steam is, so standing farther back gives a smaller surge.
+    /// </summary>
+    private void UpdateSteamHeat()
+    {
+        float exposure = steamHeatShare > 0f ? GetSteamExposure() : 0f;
+        if (exposure > 0f)
+        {
+            lastSteamContactTime = Time.time;
+            if (exposure > steamHeat)
+                steamHeat = Mathf.MoveTowards(steamHeat, exposure, Time.deltaTime / steamBuildSeconds);
+        }
+        else if (Time.time - lastSteamContactTime > steamHeatHoldSeconds)
+        {
+            steamHeat = Mathf.MoveTowards(steamHeat, 0f, Time.deltaTime / steamCoolSeconds);
+        }
+    }
+
+    /// <summary>Slow pulse of the vignette while a steam surge is on, scaled by the surge.</summary>
+    private float Throb(float surge)
+    {
+        if (steamThrob <= 0f || surge <= 0f)
+        {
+            throbPhase = 0f;
+            return 1f;
+        }
+
+        throbPhase = Mathf.Repeat(throbPhase + Time.deltaTime * steamThrobRate, 1f);
+        float pulse = 0.5f - 0.5f * Mathf.Cos(throbPhase * 2f * Mathf.PI);
+        return 1f + steamThrob * surge * pulse;
+    }
+
+    /// <summary>
+    /// Heat felt from a source at a distance, 1 at the source to 0 at Range. It
+    /// falls off slowly at first, so a player working a few meters from a fire
+    /// still feels most of its heat.
+    /// </summary>
+    private static float HeatFalloff(float distance, float range)
+    {
+        float share = Mathf.Clamp01(distance / range);
+        return 1f - share * share;
     }
 
     /// <summary>
@@ -201,13 +290,16 @@ public sealed class PlayerHeatCue : MonoBehaviour
                 continue;
 
             Vector3 origin = source.GetFireOrigin();
-            float distanceFactor = Mathf.Clamp01(1f - Vector3.Distance(head, origin) / fireRange);
+            float distanceFactor = HeatFalloff(Vector3.Distance(head, origin), fireRange);
             if (distanceFactor <= strongest || IsBlocked(head, origin, source.transform))
                 continue;
 
+            // Follow the flames the player sees: they shrink with the fire's
+            // health but never below half size, so spraying a fire does not
+            // make it feel cold while it is still burning.
             FireProfileController profile = source.GetComponent<FireProfileController>();
-            float fireStrength = profile != null && profile.maxTemperature > 0
-                ? Mathf.Clamp01(profile.currentTemperature / profile.maxTemperature)
+            float fireStrength = profile != null
+                ? profile.GetVisualScaleForTemperature(profile.currentTemperature)
                 : 1f;
             strongest = Mathf.Max(strongest, distanceFactor * fireStrength);
         }
@@ -224,7 +316,7 @@ public sealed class PlayerHeatCue : MonoBehaviour
             Vector3 smokePosition = emitter.position;
             float horizontalDistance = Vector2.Distance(
                 new Vector2(head.x, head.z), new Vector2(smokePosition.x, smokePosition.z));
-            float distanceFactor = Mathf.Clamp01(1f - horizontalDistance / smokeRange);
+            float distanceFactor = HeatFalloff(horizontalDistance, smokeRange);
             if (distanceFactor * smokeStrength <= strongest ||
                 IsBlocked(head, new Vector3(smokePosition.x, head.y, smokePosition.z), emitter))
                 continue;
@@ -235,10 +327,11 @@ public sealed class PlayerHeatCue : MonoBehaviour
         return strongest;
     }
 
+    /// <summary>How close the nearest steam rising right now is, 0 to 1, ignoring steam behind a wall or door.</summary>
     private float GetSteamExposure()
     {
         Vector3 head = headsetCamera.transform.position;
-        float earliestPuffTime = Time.time - steamHeatHoldSeconds;
+        float earliestPuffTime = Time.time - SteamContactSeconds;
         float strongest = 0f;
         var emitters = SuppressionSteam.EnabledEmitters;
         for (int i = 0; i < emitters.Count; i++)
@@ -247,7 +340,7 @@ public sealed class PlayerHeatCue : MonoBehaviour
             if (!emitter.TryGetRecentImpact(earliestPuffTime, out Vector3 position))
                 continue;
 
-            float exposure = Mathf.Clamp01(1f - Vector3.Distance(head, position) / steamRange);
+            float exposure = HeatFalloff(Vector3.Distance(head, position), steamRange);
             if (exposure > strongest && !IsBlocked(head, position, emitter.transform))
                 strongest = exposure;
         }
@@ -329,6 +422,9 @@ public sealed class PlayerHeatCue : MonoBehaviour
     {
         SetIntensity(0f);
         currentIntensity = 0f;
+        steamHeat = 0f;
+        lastSteamContactTime = float.NegativeInfinity;
+        throbPhase = 0f;
         if (cameraData != null && addedVolumeLayerBit != 0)
             cameraData.volumeLayerMask = cameraData.volumeLayerMask.value & ~addedVolumeLayerBit;
         addedVolumeLayerBit = 0;

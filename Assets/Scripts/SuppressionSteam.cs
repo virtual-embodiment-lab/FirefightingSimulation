@@ -64,7 +64,11 @@ public sealed class SuppressionSteam : MonoBehaviour
         main.simulationSpace = ParticleSystemSimulationSpace.World;
         main.scalingMode = ParticleSystemScalingMode.Shape;
         main.cullingMode = ParticleSystemCullingMode.AlwaysSimulate;
-        main.maxParticles = 32;
+        // Enough for steady spraying: one puff every SecondsBetweenPuffs, each living up to 2.3 s.
+        main.maxParticles = 48;
+        // Hot vapor is buoyant: it keeps accelerating upward instead of coasting.
+        // Gently, so a puff from a stove top is mostly faded by the time it reaches the ceiling.
+        main.gravityModifier = -0.03f;
 
         var emission = _particles.emission;
         emission.enabled = false;
@@ -81,7 +85,8 @@ public sealed class SuppressionSteam : MonoBehaviour
 
         var size = _particles.sizeOverLifetime;
         size.enabled = true;
-        size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 0.45f, 1f, 1.6f));
+        // Each puff billows out as it rises, so the column widens towards the ceiling.
+        size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.EaseInOut(0f, 0.45f, 1f, 2.1f));
 
         _material = new Material(shader);
         _properties = new MaterialPropertyBlock();
@@ -111,9 +116,9 @@ public sealed class SuppressionSteam : MonoBehaviour
         _particles.Emit(new ParticleSystem.EmitParams
         {
             position = _lastPuffPosition,
-            velocity = new Vector3(Vary(-0.15f, 0.15f), Vary(0.45f, 0.85f), Vary(-0.15f, 0.15f)),
-            startSize = Vary(0.28f, 0.48f),
-            startLifetime = Vary(0.9f, 1.55f),
+            velocity = new Vector3(Vary(-0.18f, 0.18f), Vary(0.55f, 0.95f), Vary(-0.18f, 0.18f)),
+            startSize = Vary(0.3f, 0.5f),
+            startLifetime = Vary(1.4f, 2.3f),
             rotation = Vary(0f, 360f),
             startColor = Color.white
         }, 1);

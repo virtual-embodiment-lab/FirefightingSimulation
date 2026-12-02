@@ -7,7 +7,9 @@ Shader "Firefighting/Suppression Steam"
 
     SubShader
     {
-        Tags { "RenderPipeline" = "UniversalPipeline" "Queue" = "Transparent" "RenderType" = "Transparent" }
+        // Transparent+13: after the Ignis smoke (3010) and the Quest's low-resolution
+        // smoke composite (3012), so dense smoke does not paint over the steam.
+        Tags { "RenderPipeline" = "UniversalPipeline" "Queue" = "Transparent+13" "RenderType" = "Transparent" }
         Blend SrcAlpha OneMinusSrcAlpha
         Cull Off
         ZWrite Off

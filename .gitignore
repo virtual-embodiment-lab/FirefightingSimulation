@@ -79,3 +79,10 @@ config.json
 
 # MacOS metadata file for folder settings
 .DS_Store
+
+# Build output of the standalone .NET tools under Tools/ (e.g. StickiesBridge).
+# Each tool's own .gitignore also ignores these, but that file only exists on
+# branches that have the tool's source; this rule keeps leftovers out of
+# git status after switching to a branch without it.
+/Tools/**/bin/
+/Tools/**/obj/

@@ -24,7 +24,7 @@ using UnityEngine.Rendering.Universal;
 public sealed class PlayerHeatCue : MonoBehaviour
 {
     // A steam puff counts as steam rising now for this long; puffs come every
-    // 0.06 s while water hits a fire, and remote ones are held for 0.25 s.
+    // 0.06 s while water hits a fire.
     private const float SteamContactSeconds = 0.3f;
 
     [Header("Local Player")]

@@ -87,9 +87,6 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
     private const float ProfileTemperatureSyncInterval = 0.1f;
     private const float ProfileTemperatureSyncEpsilon = 0.25f;
     private const float ExtinguishStateSyncInterval = 0.05f;
-    private const float SteamImpactSyncInterval = 0.1f;
-    private const float SteamImpactHoldSeconds = 0.25f;
-    private float _nextSteamImpactSyncTime;
     private const float FireSpreadSyncInterval = 0.2f;
     private const float FireSpreadSyncEpsilon = 0.002f;
     private const float PresentationSnapshotInterval = 0.1f;
@@ -370,7 +367,6 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
     protected override void OnRealtimeModelReplaced(FireStateModel previousModel, FireStateModel currentModel)
     {
         SuppressionSteam.Clear(_flammableObject);
-        _nextSteamImpactSyncTime = 0f;
         _ownershipRequestPending = false;
         _nextClaimAttemptTime = 0f;
         _lastAppliedResetEpoch = 0;
@@ -585,9 +581,6 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
         // rewinding the authority's actual simulation state.
         if (model == null || _flammableObject == null || realtime == null || !realtime.connected)
             return;
-
-        if (!IsAuthority)
-            PresentSteamImpact();
 
         if (!TryGetPresentedSnapshot(out FirePresentationSnapshot presentation))
             return;
@@ -1202,46 +1195,61 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
             if (nozzle == null)
                 continue;
 
-            if (!Physics.SphereCast(nozzle.position, sprayHitRadius, nozzle.forward, out RaycastHit hit, sprayer.MaxSprayDistance, sprayHitMask, QueryTriggerInteraction.Collide))
-                continue;
-
-            if (hit.collider.GetComponentInParent<FlammableObject>() != _flammableObject)
+            if (!TrySprayCastAtThisFire(nozzle, sprayer.MaxSprayDistance, out Vector3 hitPoint))
                 continue;
 
             float profilePower = _fireProfileController != null
                 ? _fireProfileController.GetCurrentExtinguishPowerMultiplier()
                 : 1f;
-            if (sprayer.ProducesImpactSteam && profilePower > 0f &&
-                !_flammableObject.IsExtinguished() && !_flammableObject.hasBurnedOut())
-                ShowAndPublishSteamImpact(hit.point);
 
+            // Steam is made where the water particles land, on every client
+            // (ParticleExtinguish), so the authority does not send it.
             _flammableObject.IncrementalExtinguish(
-                hit.point,
+                hitPoint,
                 sprayer.SprayStartRadius * profilePower,
                 sprayer.SprayRadiusIncrementSpeed * profilePower * Time.deltaTime);
         }
     }
 
-    private void ShowAndPublishSteamImpact(Vector3 hitPoint)
+    /// <summary>
+    /// Whether a spray from the nozzle reaches this fire, and where it hits it.
+    /// Triggers do not stop water: the drifting smoke volumes (a trigger box each,
+    /// one of them the plume right over the fire), the hazard tagging boxes and
+    /// Ignis' spread triggers all lie along the stream, and taking the first hit
+    /// as the answer made spraying hit or miss as smoke drifted through the line.
+    /// So the cast passes through triggers of other objects and stops only at a
+    /// solid collider, the same things the water particles collide with.
+    /// Colliders the cast starts inside (the player's own hand, say) are skipped,
+    /// as Physics.SphereCast skipped them.
+    /// </summary>
+    private bool TrySprayCastAtThisFire(Transform nozzle, float maxDistance, out Vector3 hitPoint)
     {
-        SuppressionSteam.EmitAt(_flammableObject, hitPoint);
-        if (realtime == null || !realtime.connected || Time.unscaledTime < _nextSteamImpactSyncTime)
-            return;
+        hitPoint = default;
+        int count = Physics.SphereCastNonAlloc(nozzle.position, sprayHitRadius, nozzle.forward,
+            s_SprayHits, maxDistance, sprayHitMask, QueryTriggerInteraction.Collide);
+        System.Array.Sort(s_SprayHits, 0, count, s_HitDistanceComparer);
+        for (int i = 0; i < count; i++)
+        {
+            RaycastHit hit = s_SprayHits[i];
+            if (hit.distance <= 0f)
+                continue;
 
-        model.steamImpactLocal = transform.InverseTransformPoint(hitPoint);
-        model.steamImpactRoomTime = realtime.roomTime;
-        _nextSteamImpactSyncTime = Time.unscaledTime + SteamImpactSyncInterval;
+            if (hit.collider.GetComponentInParent<FlammableObject>() == _flammableObject)
+            {
+                hitPoint = hit.point;
+                return true;
+            }
+
+            if (!hit.collider.isTrigger)
+                return false;
+        }
+
+        return false;
     }
 
-    private void PresentSteamImpact()
-    {
-        double hitTime = model.steamImpactRoomTime;
-        double age = realtime.roomTime - hitTime;
-        if (hitTime <= 0.0 || hitTime <= model.resetAtRoomTime || age > SteamImpactHoldSeconds)
-            return;
-
-        SuppressionSteam.EmitAt(_flammableObject, transform.TransformPoint(model.steamImpactLocal));
-    }
+    private static readonly RaycastHit[] s_SprayHits = new RaycastHit[64];
+    private static readonly System.Collections.Generic.IComparer<RaycastHit> s_HitDistanceComparer =
+        System.Collections.Generic.Comparer<RaycastHit>.Create((a, b) => a.distance.CompareTo(b.distance));
 
     /// <summary>
     /// Reads the authority's local Ignis simulation and publishes the compact
@@ -1895,13 +1903,8 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
                 continue;
 
             Transform nozzle = sprayer.NozzleTransform;
-            if (nozzle == null ||
-                !Physics.SphereCast(nozzle.position, sprayHitRadius, nozzle.forward, out RaycastHit hit,
-                    sprayer.MaxSprayDistance, sprayHitMask, QueryTriggerInteraction.Collide) ||
-                hit.collider.GetComponentInParent<FlammableObject>() != _flammableObject)
-            {
+            if (nozzle == null || !TrySprayCastAtThisFire(nozzle, sprayer.MaxSprayDistance, out Vector3 hitPoint))
                 continue;
-            }
 
             if (!_hasLocalExtinguishPrediction)
             {
@@ -1912,7 +1915,7 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
 
             float profilePower = GetLocalPredictionProfilePower();
             AdvanceLocalExtinguishPrediction(
-                transform.InverseTransformPoint(hit.point),
+                transform.InverseTransformPoint(hitPoint),
                 sprayer.SprayStartRadius * profilePower,
                 sprayer.SprayRadiusIncrementSpeed * profilePower * Time.deltaTime);
             hitThisFrame = true;

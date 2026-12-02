@@ -38,6 +38,11 @@ namespace Ignis
 
             if (flamObj)
             {
+                // Steam is visual only, so every client makes its own where its copy
+                // of the water lands. The water plays on every client (SpraySync), so
+                // everyone sees steam at the stream, with no network traffic.
+                EmitImpactSteam(flamObj, profile, numCollisionEvents);
+
                 // NETWORKING GATE: particle collisions run locally on every client, but
                 // only the fire's authority (NetworkedFireState owner) may turn them into
                 // permanent extinguish progress. Fires without NetworkedFireState keep
@@ -84,10 +89,6 @@ namespace Ignis
                         // Only process the visual extinguish if the fire is taking damage
                         if (powerMultiplier > 0f)
                         {
-                            if (parentSpray != null && parentSpray.ProducesImpactSteam && flamObj.onFire &&
-                                !flamObj.IsExtinguished() && !flamObj.hasBurnedOut())
-                                SuppressionSteam.EmitAt(flamObj, pos);
-
                             flamObj.IncrementalExtinguish(pos, effectiveRadius, effectiveIncrement);
                             if (powerMultiplier == 1f && profile != null)
                             {
@@ -99,8 +100,28 @@ namespace Ignis
                         i++;
                     }
                 }
-                
+
             }
+        }
+
+        /// <summary>
+        /// Puffs suppression steam where this frame's water hits a burning fire it can
+        /// put out. SuppressionSteam spaces the puffs out, so one random hit per call
+        /// is enough, and picking it at random spreads the steam over where the
+        /// stream lands. Reads the fire's state without changing it, so it is safe on
+        /// clients that are not the fire's authority.
+        /// </summary>
+        private void EmitImpactSteam(FlammableObject flamObj, FireProfileController profile, int numCollisionEvents)
+        {
+            if (numCollisionEvents <= 0 || parentSpray == null || !parentSpray.ProducesImpactSteam)
+                return;
+            if (!flamObj.onFire || flamObj.IsExtinguished() || flamObj.hasBurnedOut())
+                return;
+            if (profile != null && (!parentSpray.CanExtinguish(profile) || profile.GetCurrentExtinguishPowerMultiplier() <= 0f))
+                return;
+
+            Vector3 pos = collisionEvents[Random.Range(0, numCollisionEvents)].intersection;
+            SuppressionSteam.EmitAt(flamObj, pos);
         }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Xml;
 using Firefighting.Haptics.Stickies;
 using UnityEditor;
 using UnityEngine;
@@ -57,6 +58,7 @@ public static class StickiesSelfTest
         try
         {
             harness.RunAll();
+            harness.RunPermissionChecks();
         }
         catch (Exception e)
         {
@@ -304,6 +306,101 @@ public static class StickiesSelfTest
             Advance(1f);
             Check("Haptics Enabled = false keeps every Sticky silent", Plays(RightPalm) == 0, Describe());
             haptics.HapticsEnabled = true;
+        }
+
+        /// <summary>Android builds only declare Bluetooth when a scene in them uses Stickies.</summary>
+        public void RunPermissionChecks()
+        {
+            var made = new List<GameObject>();
+            GameObject Make(string name, StickyTransportMode mode, bool componentOn = true, bool active = true, bool onChild = false)
+            {
+                var top = new GameObject(name) { hideFlags = HideFlags.HideAndDontSave };
+                made.Add(top);
+                GameObject host = top;
+                if (onChild)
+                {
+                    host = new GameObject("Child") { hideFlags = HideFlags.HideAndDontSave };
+                    host.transform.SetParent(top.transform, false);
+                }
+                var component = host.AddComponent<WallProximityHaptics>();
+                using (var so = new SerializedObject(component))
+                {
+                    so.FindProperty("transport").intValue = (int)mode;
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                }
+                component.enabled = componentOn;
+                top.SetActive(active);
+                return top;
+            }
+            bool Needs(params GameObject[] roots) => StickiesBluetoothPermissions.FindUser(roots) != null;
+
+            try
+            {
+                var plain = new GameObject("Scene without Stickies") { hideFlags = HideFlags.HideAndDontSave };
+                made.Add(plain);
+                bool none = Needs(plain), simulated = Needs(root);
+                Check("Bluetooth: not needed by a scene without Stickies, or with simulated ones",
+                    !none && !simulated, $"plain={none}, simulated={simulated}");
+
+                bool auto = Needs(Make("Auto", StickyTransportMode.Auto));
+                bool ble = Needs(Make("Android BLE", StickyTransportMode.AndroidBle));
+                bool child = Needs(plain, Make("On a child", StickyTransportMode.Auto, onChild: true));
+                Check("Bluetooth: needed by Stickies on Auto or Android BLE, also on a child object",
+                    auto && ble && child, $"auto={auto}, androidBle={ble}, child={child}");
+
+                bool off = Needs(Make("Component off", StickyTransportMode.Auto, componentOn: false));
+                bool inactive = Needs(Make("Object inactive", StickyTransportMode.Auto, active: false));
+                bool bridge = Needs(Make("PC bridge", StickyTransportMode.PcBridge));
+                Check("Bluetooth: not needed when the component is off, its object is inactive, or it uses the PC bridge",
+                    !off && !inactive && !bridge, $"off={off}, inactive={inactive}, bridge={bridge}");
+
+                bool forced = StickiesBluetoothPermissions.HasForceDefine("FOO;STICKIES_BLUETOOTH;BAR") &&
+                              StickiesBluetoothPermissions.HasForceDefine("STICKIES_BLUETOOTH");
+                bool lookalike = StickiesBluetoothPermissions.HasForceDefine("STICKIES_BLUETOOTH_OFF;FOO") ||
+                                 StickiesBluetoothPermissions.HasForceDefine("");
+                Check("Bluetooth: the STICKIES_BLUETOOTH scripting define forces it in", forced && !lookalike,
+                    $"forced={forced}, lookalike={lookalike}");
+            }
+            finally
+            {
+                foreach (GameObject go in made)
+                    if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+
+            const string androidNs = "http://schemas.android.com/apk/res/android";
+            var doc = new XmlDocument();
+            doc.LoadXml("<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                        "<manifest xmlns:android=\"" + androidNs + "\" xmlns:tools=\"http://schemas.android.com/tools\">" +
+                        "<uses-permission android:name=\"android.permission.INTERNET\" />" +
+                        "<application><activity android:name=\"com.unity3d.player.UnityPlayerGameActivity\" /></application>" +
+                        "</manifest>");
+            var ns = new XmlNamespaceManager(doc.NameTable);
+            ns.AddNamespace("android", androidNs);
+            string Attr(string element, string name, string attribute) =>
+                (doc.SelectSingleNode($"/manifest/{element}[@android:name='{name}']", ns) as XmlElement)?
+                .GetAttribute(attribute, androidNs);
+
+            int added = StickiesBluetoothPermissions.Patch(doc);
+            bool patched =
+                added == 6 &&
+                Attr("uses-permission", "android.permission.BLUETOOTH_SCAN", "usesPermissionFlags") == "neverForLocation" &&
+                Attr("uses-permission", "android.permission.BLUETOOTH_CONNECT", "name") != null &&
+                Attr("uses-permission", "android.permission.BLUETOOTH_CONNECT", "maxSdkVersion") == "" &&
+                Attr("uses-permission", "android.permission.BLUETOOTH", "maxSdkVersion") == "30" &&
+                Attr("uses-permission", "android.permission.BLUETOOTH_ADMIN", "maxSdkVersion") == "30" &&
+                Attr("uses-permission", "android.permission.ACCESS_FINE_LOCATION", "maxSdkVersion") == "30" &&
+                Attr("uses-feature", "android.hardware.bluetooth_le", "required") == "false" &&
+                Attr("uses-permission", "android.permission.INTERNET", "name") != null &&
+                doc.SelectSingleNode("/manifest/application/activity") != null &&
+                doc.OuterXml.Contains("android:usesPermissionFlags=");
+            Check("Manifest patch adds the Bluetooth permissions and keeps Unity's entries", patched,
+                $"added {added}: {doc.OuterXml}");
+
+            int permissions = doc.SelectNodes("/manifest/uses-permission").Count;
+            int again = StickiesBluetoothPermissions.Patch(doc);
+            Check("Manifest patch run twice adds nothing more",
+                again == 0 && doc.SelectNodes("/manifest/uses-permission").Count == permissions,
+                $"second run added {again}");
         }
 
         public void Fail(string name, string detail)

@@ -187,6 +187,7 @@ mode and save.
 | Only buzzes very close to the wall | The gentle level may be too weak to start the motor. Raise **Intensity** in the `Near` zone (110 now). |
 | The wrong Sticky buzzes | Match the pulse counts to section 3 and fix the Device Filters outside Play mode. Not using names? Switch all Stickies off, stop Play, restart the bridge, and switch them on again in slot order. |
 | Route A finds nothing | Was Bluetooth on before the app started? Restart the app. |
+| Transport Status or logcat says `This build has no Bluetooth permissions` | The build left them out because no scene in it has an enabled Wall Proximity Haptics on `Auto` or `Android BLE`. Fix the scene (or add the `STICKIES_BLUETOOTH` scripting define) and build again. |
 | The headset never asks for permission | Allow it by hand under Settings > Apps > (this app) > Permissions. |
 
 Still stuck? Run **Tools > Stickies > Run Self-Test (no hardware)** in Unity. If it passes, the Unity

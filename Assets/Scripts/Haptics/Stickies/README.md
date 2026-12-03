@@ -79,7 +79,8 @@ The self-test (`Assets/Scripts/Editor/StickiesSelfTest.cs`) builds throwaway han
 fire trigger and hitbox). It runs the component with simulated Stickies, real Unity physics and a
 simulated clock, and checks, among others: two Stickies per hand, silence away from walls, gentle
 near and stronger at every step closer, pulses that never overlap, stopping on leaving or lost
-tracking, and no reaction to other Stickies, people or furniture. Nothing is saved to your scene.
+tracking, and no reaction to other Stickies, people or furniture. It also checks that Android
+builds only get the Bluetooth permissions when a scene uses Stickies. Nothing is saved to your scene.
 
 * **In the Editor:** Tools > Stickies > **Run Self-Test (no hardware)**. Results go to the Console.
 * **Headless, while the Editor stays open** (also what Claude runs):
@@ -110,8 +111,19 @@ tracking, and no reaction to other Stickies, people or furniture. Nothing is sav
 * The Java plugin is `Assets/Plugins/Android/StickiesBle.java`. Unity compiles it into the APK.
   Select it once and check that **Android** is ticked in the Inspector.
 * `Assets/Scripts/Editor/StickiesAndroidManifest.cs` adds `BLUETOOTH_SCAN`
-  (`neverForLocation`), `BLUETOOTH_CONNECT` and legacy permissions to the generated manifest.
-  No custom manifest template is needed.
+  (`neverForLocation`), `BLUETOOTH_CONNECT` and legacy permissions to the generated manifest,
+  **only when the build uses Stickies**. No custom manifest template is needed.
+  * A build uses Stickies when a scene in it has an enabled Wall Proximity Haptics on an active
+    GameObject, with **Transport** on `Auto` or `Android BLE`. Every other build keeps Unity's
+    manifest unchanged, so scenes and branches without Stickies never ask for Bluetooth.
+  * To build without Bluetooth from a scene that has the component, untick the component (or set
+    Transport to `PC Bridge` or `Simulated`).
+  * To force the permissions in (for a component added or switched on at runtime), add
+    `STICKIES_BLUETOOTH` under *Player Settings > Android > Other Settings > Scripting Define Symbols*.
+  * Each Android build logs which way it went: `[Stickies] Bluetooth permissions added to the
+    Android manifest: scene Base uses Wall Proximity Haptics.` or `... left out ...`.
+  * If a build without them still tries to use Android BLE, Transport Status (and logcat) says
+    `This build has no Bluetooth permissions` instead of failing quietly.
 * The first time the component starts on the headset, Horizon OS asks for "Nearby devices"
   permission. Accept it once in the headset. If it was denied, enable it under
   *Settings > Apps > (this app) > Permissions*.

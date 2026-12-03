@@ -44,6 +44,20 @@ namespace Firefighting.Haptics.Stickies
             requiredPermissions = sdk >= 31
                 ? new[] { "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT" }
                 : new[] { Permission.FineLocation };
+
+            // The build only declares these when a scene in it uses Stickies (see
+            // StickiesAndroidManifest.cs). Without them Android refuses the request silently.
+            string missing = FirstUndeclared(requiredPermissions);
+            if (missing != null)
+            {
+                status = $"This build has no Bluetooth permissions ({missing} is not in its manifest). " +
+                         "Put Wall Proximity Haptics in a scene of the build, or add the STICKIES_BLUETOOTH " +
+                         "scripting define, then rebuild.";
+                Debug.LogError("[Stickies/Android] " + status);
+                pluginFailed = true;
+                return;
+            }
+
             status = "Waiting for Bluetooth permission";
             TryCreatePlugin();
 #else
@@ -133,6 +147,30 @@ namespace Firefighting.Haptics.Stickies
         }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
+        /// <summary>The first of these permissions the installed app's manifest does not declare,
+        /// or null. If the check itself fails, assumes they are declared and carries on.</summary>
+        private static string FirstUndeclared(string[] permissions)
+        {
+            try
+            {
+                using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
+                using var packageManager = activity.Call<AndroidJavaObject>("getPackageManager");
+                const int GetPermissions = 4096; // PackageManager.GET_PERMISSIONS
+                using var info = packageManager.Call<AndroidJavaObject>(
+                    "getPackageInfo", activity.Call<string>("getPackageName"), GetPermissions);
+                string[] declared = info.Get<string[]>("requestedPermissions") ?? Array.Empty<string>();
+                foreach (string permission in permissions)
+                    if (Array.IndexOf(declared, permission) < 0) return permission;
+                return null;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Stickies/Android] Could not read the app's declared permissions: " + e.Message);
+                return null;
+            }
+        }
+
         private void TryCreatePlugin()
         {
             bool granted = true;

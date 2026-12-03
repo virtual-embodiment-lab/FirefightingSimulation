@@ -3,7 +3,7 @@
   Runs the Stickies wall-haptics self-test in a headless Unity, with no hardware.
 
 .DESCRIPTION
-  Copies the Stickies scripts and Assets/Scripts/Editor/StickiesSelfTest.cs into a small
+  Copies the Stickies scripts, StickiesSelfTest.cs and StickiesAndroidManifest.cs into a small
   throwaway Unity project under %TEMP% (with stand-ins for the hand target and monitor mode from
   Stubs.cs), runs StickiesSelfTest.RunBatch there, and prints the PASS/FAIL lines.
   It never opens this project, so it works while the Editor is open. The first run takes about a
@@ -39,6 +39,7 @@ foreach ($dir in @("Assets\Stickies", "Assets\Stubs", "Assets\Editor", "Packages
 }
 Copy-Item (Join-Path $repo "Assets\Scripts\Haptics\Stickies\*.cs") (Join-Path $work "Assets\Stickies")
 Copy-Item (Join-Path $repo "Assets\Scripts\Editor\StickiesSelfTest.cs") (Join-Path $work "Assets\Editor")
+Copy-Item (Join-Path $repo "Assets\Scripts\Editor\StickiesAndroidManifest.cs") (Join-Path $work "Assets\Editor")
 Copy-Item (Join-Path $PSScriptRoot "Stubs.cs") (Join-Path $work "Assets\Stubs")
 Copy-Item (Join-Path $PSScriptRoot "manifest.json") (Join-Path $work "Packages\manifest.json")
 

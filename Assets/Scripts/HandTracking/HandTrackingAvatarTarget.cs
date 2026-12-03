@@ -57,6 +57,16 @@ public class HandTrackingAvatarTarget : MonoBehaviour
     /// <summary>True while this frame's pose came from hand tracking rather than the controller.</summary>
     public bool IsUsingHandTracking => CurrentSource != PoseSource.Controller;
 
+    /// <summary>True while a controller or a tracked hand drives this target. False when hand
+    /// tracking is lost and the target is frozen at its last pose.</summary>
+    public bool IsTracked { get; private set; }
+
+    public bool IsLeftHand => handedness == Handedness.Left;
+
+    /// <summary>Rotation of the hand in every input mode: +Z toward the fingertips, +Y out of the
+    /// back of the hand.</summary>
+    public Quaternion HandRotation => transform.rotation * Quaternion.Inverse(Quaternion.Euler(wristToAvatarHandEuler));
+
     private void Awake()
     {
         if (controller == null)
@@ -105,6 +115,8 @@ public class HandTrackingAvatarTarget : MonoBehaviour
 
     private void UpdatePose()
     {
+        IsTracked = true;
+
         // Prefer the controller whenever it is active so behaviour is unchanged for controller users.
         if (controller != null && controller.gameObject.activeInHierarchy)
         {
@@ -139,6 +151,7 @@ public class HandTrackingAvatarTarget : MonoBehaviour
         }
 
         CurrentSource = PoseSource.Controller;
+        IsTracked = false;
     }
 
     private void ApplyControllerStyle(Vector3 anchorPosition, Quaternion anchorRotation)

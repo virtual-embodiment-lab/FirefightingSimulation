@@ -55,7 +55,8 @@ app pause (headset off) and on quit.
 
 1. **Tools > Stickies > Add Wall Proximity Haptics to Scene.** This creates a
    `Stickies Wall Haptics` object. It stays alive across scene loads and finds the local player's
-   hands by itself. Monitor and commander clients ignore it. `Scenarios/Base` already has it.
+   hands by itself. Monitor and commander clients ignore it. `Scenarios/building/S1 11.18` (the
+   scene `dev` builds) and `Scenarios/Base` already have it. Only scenes in the build count.
 2. In the Inspector, check the four default slots (left palm, left back of hand, right palm,
    right back of hand) and adjust each *Offset* to match where you tape the Stickies.
 3. Choose the **Transport**:
@@ -121,7 +122,7 @@ builds only get the Bluetooth permissions when a scene uses Stickies. Nothing is
   * To force the permissions in (for a component added or switched on at runtime), add
     `STICKIES_BLUETOOTH` under *Player Settings > Android > Other Settings > Scripting Define Symbols*.
   * Each Android build logs which way it went: `[Stickies] Bluetooth permissions added to the
-    Android manifest: scene Base uses Wall Proximity Haptics.` or `... left out ...`.
+    Android manifest: scene S1 11.18 uses Wall Proximity Haptics.` or `... left out ...`.
   * If a build without them still tries to use Android BLE, Transport Status (and logcat) says
     `This build has no Bluetooth permissions` instead of failing quietly.
 * The first time the component starts on the headset, Horizon OS asks for "Nearby devices"
@@ -148,11 +149,18 @@ builds only get the Bluetooth permissions when a scene uses Stickies. Nothing is
 
 ## Not verified yet
 
-This was built from the published API and the reference app source without Stickies on hand.
-To check with real hardware:
+Confirmed on 2026-12-04 with two feedback Stickies and a Quest 3 (Android BLE transport):
 
-* Exact advertised names, and which `motorId` is which. The docs give feedback Stickies up to two
-  motors; every slot uses motor 0 by default.
+* They advertise as `STICKY-FB-` plus six hex characters, using Bluetooth 5 **extended
+  advertising** only (the reference app scans with `setLegacy(false)`). So they never appear in
+  system Bluetooth lists, and scanners must ask for extended advertisements: `StickiesBle.java`
+  calls `setLegacy(false)` and the bridge sets `AllowExtendedAdvertisements`.
+* Both were found, connected and pulsed on motor 0.
+
+Still to check with real hardware:
+
+* Wall cues on a participant. Whether a second motor exists, and which `motorId` it is.
+* The PC bridge with real Stickies. The lab PC's Bluetooth heard nothing, even next to them.
 * Whether strength 110 is enough to start the motor and feels clearly weaker than 255. The docs
   do not give the intensity range or say whether it is linear.
 * That the cues feel comfortable for your participants (zone distances, pulse lengths,

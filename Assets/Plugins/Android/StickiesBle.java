@@ -122,14 +122,19 @@ public class StickiesBle {
             status = "BLE scanner unavailable";
             return;
         }
-        ScanSettings settings = new ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-                .build();
+        ScanSettings.Builder builder = new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY);
+        // Stickies advertise with Bluetooth 5 extended advertising (the Stickies app scans with
+        // setLegacy(false)). A default scan only reports legacy advertisements and never sees them.
+        boolean extended = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && adapter.isLeExtendedAdvertisingSupported();
+        if (extended) builder.setLegacy(false);
+        ScanSettings settings = builder.build();
         try {
             scanner.startScan(null, settings, scanCallback);
             scanning = true;
             status = "Scanning for feedback Stickies";
-            note("Scan started");
+            note(extended ? "Scan started (extended advertising)"
+                          : "Scan started (legacy only: this headset has no Bluetooth 5 extended advertising)");
         } catch (Exception e) {
             status = "Scan failed: " + e.getMessage();
             note(status);

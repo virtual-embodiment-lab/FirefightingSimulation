@@ -138,7 +138,13 @@ internal static class Program
             stop.Cancel();
         };
 
-        watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
+        // Stickies advertise with Bluetooth 5 extended advertising (the Stickies app scans with
+        // setLegacy(false)). Windows only reports those when asked, so without this they are never seen.
+        watcher = new BluetoothLEAdvertisementWatcher
+        {
+            ScanningMode = BluetoothLEScanningMode.Active,
+            AllowExtendedAdvertisements = true,
+        };
         watcher.Received += OnAdvertisement;
 
         if (listOnly)

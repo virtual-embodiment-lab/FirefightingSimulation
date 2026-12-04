@@ -4,7 +4,8 @@ Step-by-step directions for getting four vibrating Sensorimotor Stickies, two on
 buzz when a hand comes near a wall of the virtual house. No programming needed. For how it works
 inside, see `README.md` in this folder.
 
-**Not yet tried on real Stickies or a headset.** The steps come from the code, the
+**Tried on 2026-12-04 with two blue (feedback) Stickies and a Quest 3 (Route A):** both were found,
+connected and pulsed. Walls have not been tried with them yet. The rest comes from the code, the
 [Stickies docs](https://stickies.catherineyu.com/docs/intro) and simulated runs. Please correct
 this file as you find differences. Section 10 lists what to watch for.
 
@@ -17,16 +18,21 @@ There are two ways to connect. Both do the same thing in VR:
 | You run | The app built onto the Quest | The bridge program, and Play in Unity |
 | You can see the connection status | In a log, over USB | Live, in the Unity Inspector |
 
-Start with **Route B** the first time, because you can see what is happening. Use Route A after that.
+Route B shows more of what is happening, but it needs a PC whose Bluetooth can hear the Stickies.
+The lab PC's could not, even with them next to it, so **use Route A** there. If a phone app sees a
+Sticky and the bridge does not, the PC's Bluetooth is the problem: use Route A.
 
 ## 1. What you need
 
-* 4 **feedback** Stickies (the vibrating kind), each with a charged battery. Sensing Stickies do
-  not vibrate and are ignored.
+* 4 **feedback** Stickies (the vibrating kind), each with a charged battery. Feedback Stickies are
+  **blue** with an **F** on the board. Sensing Stickies are yellow or orange with an **S**; they do
+  not vibrate and are ignored. With only two, use the two back-of-hand slots (section 3, step 5).
 * Skin-safe tape, such as silicone medical tape or kinesiology tape, and the fabric pouches.
 * A pen and labels.
-* The Unity project on a branch that has the hand Stickies, with the scene
-  `Assets/Scenes/Scenarios/Base`. It already contains the `Stickies Wall Haptics` object.
+* The Unity project on `dev`. The scene that gets built must contain the `Stickies Wall Haptics`
+  object. `Scenarios/building/S1 11.18` (the scene `dev` builds) and `Scenarios/Base` already do.
+  Check the scene list under **File > Build Profiles**. For a scene without it, use
+  **Tools > Stickies > Add Wall Proximity Haptics to Scene**.
 * A Quest headset. The Stickies only react to tracked hands (controllers or hand tracking).
 * **Route B only:** a Windows 10 (2004 or later) or 11 PC with **Bluetooth switched on**, and the
   **.NET 8 SDK or newer**. Check with `dotnet --list-sdks`: one line must start with `8.` or higher.
@@ -34,7 +40,8 @@ Start with **Route B** the first time, because you can see what is happening. Us
 
 ## 2. Get each Sticky ready (once per Sticky)
 
-1. Switch the Sticky on. **A blinking blue light** means it is running. No blink means a flat
+1. Switch the Sticky on: plug the battery into the white socket, then slide the small switch on
+   the bottom edge. **Two blue flashes** (and a short buzz) mean it started. No light means a flat
    battery or no firmware.
 2. Check that it is a feedback Sticky: its Bluetooth name looks like `STICKY-FB-A1B2C3`. A sensing
    Sticky says `SENSE` instead of `FB`. You can see the name with step 1 of section 3.
@@ -44,6 +51,9 @@ Start with **Route B** the first time, because you can see what is happening. Us
 4. **Label it** with the last six characters of its name (`A1B2C3`). They come from the chip, so
    they stay the same.
 5. Do **not** pair it in Windows or Quest Bluetooth settings. The app connects to it directly.
+   **Stickies never appear in those Bluetooth lists, on phones either.** They announce themselves
+   with Bluetooth 5 "extended advertising", which those lists do not show. That is normal. The
+   bridge, the headset app, the Stickies app and nRF Connect all find them.
 
 ## 3. Tell Unity which Sticky goes where (once)
 
@@ -59,7 +69,8 @@ every time you stop. With it, each Sticky always lands in the same place.
 
    It lists every feedback Sticky it hears for 15 seconds. A phone Bluetooth scanner, such as nRF
    Connect, shows the names too.
-2. In Unity, open `Assets/Scenes/Scenarios/Base`. **Stay out of Play mode**, or your typing is lost.
+2. In Unity, open the scene that gets built (`Assets/Scenes/Scenarios/building/S1 11.18` on `dev`).
+   **Stay out of Play mode**, or your typing is lost.
 3. Select **Stickies Wall Haptics** in the Hierarchy and open **Slots** in the Inspector.
 4. In each slot, type that Sticky's six characters into **Device Filter**:
 
@@ -186,7 +197,9 @@ mode and save.
 | It pulses on connecting, but not near walls | Is the hand tracked? Without a headset, hands are not tracked and stay silent. Is **Haptics Enabled** ticked? |
 | Only buzzes very close to the wall | The gentle level may be too weak to start the motor. Raise **Intensity** in the `Near` zone (110 now). |
 | The wrong Sticky buzzes | Match the pulse counts to section 3 and fix the Device Filters outside Play mode. Not using names? Switch all Stickies off, stop Play, restart the bridge, and switch them on again in slot order. |
-| Route A finds nothing | Was Bluetooth on before the app started? Restart the app. |
+| Route A finds nothing | Was Bluetooth on before the app started? Restart the app. Is a phone app (Stickies app, nRF Connect) still connected to it? Close it. |
+| Route A finds nothing, and the build log said `Bluetooth permissions left out` | The scene that was built has no `Stickies Wall Haptics` object. Add it (section 1) and build again. |
+| The bridge finds nothing, but a phone app sees the Sticky | The PC's Bluetooth cannot hear it. Use Route A. |
 | Transport Status or logcat says `This build has no Bluetooth permissions` | The build left them out because no scene in it has an enabled Wall Proximity Haptics on `Auto` or `Android BLE`. Fix the scene (or add the `STICKIES_BLUETOOTH` scripting define) and build again. |
 | The headset never asks for permission | Allow it by hand under Settings > Apps > (this app) > Permissions. |
 

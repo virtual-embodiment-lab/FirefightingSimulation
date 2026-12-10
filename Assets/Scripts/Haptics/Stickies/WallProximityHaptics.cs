@@ -80,9 +80,10 @@ namespace Firefighting.Haptics.Stickies
     ///
     /// Every sensing tick, each Sticky looks for wall colliders around its own position on the
     /// tracked hand. The distance to the nearest one picks a proximity zone: gentle vibration when
-    /// a wall is near, stronger the closer it gets, silence when none is in range. Only colliders
-    /// of the virtual house count. Stickies have no colliders and never sense each other, hands,
-    /// furniture, or the real room.
+    /// a wall is near, stronger the closer it gets, silence when none is in range. Only the hard
+    /// parts of the virtual house count: walls, doors, windows, and furniture (through the
+    /// PlayerBlocker box the house generator gives each piece). Stickies have no colliders and never
+    /// sense each other, hands, other players, floors, or the real room.
     ///
     /// Vibration is sent as single short pulses that end before the next one starts, so each pulse
     /// carries the strength for the current distance, and a dropped link never leaves a motor
@@ -128,6 +129,11 @@ namespace Firefighting.Haptics.Stickies
         [SerializeField, Tooltip("Doors with an enabled, solid collider count too.")]
         private bool doorsCountAsWalls = true;
         [SerializeField] private string[] doorObjectNames = { "Door", "Door(Clone)", "Door_Interior", "Door_Interior(Clone)" };
+        [SerializeField, Tooltip("Windows with an enabled, solid collider count too.")]
+        private bool windowsCountAsWalls = true;
+        [SerializeField] private string[] windowObjectNames = { "Window", "Window(Clone)" };
+        [SerializeField, Tooltip("Furniture counts too, through the PlayerBlocker box that stops the player walking through it (rugs and paintings have none). The furniture's own colliders and fire volumes never count.")]
+        private bool furnitureCountsAsWalls = true;
         [SerializeField, Tooltip("Anything solid on these layers also counts as a wall.")]
         private LayerMask extraWallLayers;
         [SerializeField, Tooltip("Never counts as a wall. NoCollision holds FireProfileController's fire hitboxes, which can be as big as the whole room.")]
@@ -574,6 +580,7 @@ namespace Firefighting.Haptics.Stickies
         private bool IsWall(Collider collider)
         {
             if ((extraWallLayers.value & (1 << collider.gameObject.layer)) != 0) return true;
+            if (PlayerBlocker.IsBlocker(collider)) return furnitureCountsAsWalls;
 
             if (!wallCache.TryGetValue(collider, out bool named))
             {
@@ -590,6 +597,7 @@ namespace Firefighting.Haptics.Stickies
                 string name = current.name;
                 if (Array.IndexOf(wallObjectNames, name) >= 0) return true;
                 if (doorsCountAsWalls && Array.IndexOf(doorObjectNames, name) >= 0) return true;
+                if (windowsCountAsWalls && Array.IndexOf(windowObjectNames, name) >= 0) return true;
             }
             return false;
         }

@@ -86,7 +86,7 @@ public static class StickiesSelfTest
         private readonly List<(float time, int slot, byte[] payload)> sent = new();
         private readonly GameObject root;
         private readonly WallProximityHaptics haptics;
-        private readonly Transform left, right, wardrobe, person, door;
+        private readonly Transform left, right, wardrobe, person, door, window;
         private Mesh wallMesh;
         private float clock;
         private int checks;
@@ -107,9 +107,14 @@ public static class StickiesSelfTest
             AddSphere(right, 0.08f);
 
             BuildRoom();
-            wardrobe = Box(root.transform, "Wardrobe", new Vector3(1f, 2f, 0.2f)); // furniture, not a wall
+            // Furniture as the house generator leaves it: its own solid collider, plus the PlayerBlocker box
+            wardrobe = Box(root.transform, "Wardrobe", new Vector3(1f, 2f, 0.2f));
+            Transform blocker = Child(wardrobe, PlayerBlocker.ObjectName, Vector3.zero);
+            blocker.gameObject.layer = Mathf.Max(PlayerBlocker.Layer, 0);
+            blocker.gameObject.AddComponent<BoxCollider>();
             person = Box(root.transform, "Other player", new Vector3(0.4f, 1.8f, 0.3f));
             door = Box(root.transform, "Door(Clone)", new Vector3(0.9f, 2f, 0.05f));
+            window = Box(root.transform, "Window(Clone)", new Vector3(1f, 1.6f, 0.21f));
 
             var host = new GameObject("Haptics");
             host.transform.SetParent(root.transform, false);
@@ -225,16 +230,25 @@ public static class StickiesSelfTest
             Advance(2f);
             Check("Other people do not set them off", sent.Count == 0, Describe());
 
+            // Furniture
             Settle();
             Show(wardrobe, right.localPosition + new Vector3(0f, 0f, 0.2f));
             Advance(2f);
-            Check("Furniture does not set them off", sent.Count == 0, Describe());
+            Check("Furniture is felt through its PlayerBlocker box", Plays(RightPalm) > 0,
+                PlayerBlocker.Layer < 0 ? "the project has no PlayerBlocker layer" : Describe());
+
+            Settle();
+            Configure(so => so.FindProperty("furnitureCountsAsWalls").boolValue = false);
+            Show(wardrobe, right.localPosition + new Vector3(0f, 0f, 0.2f));
+            Advance(2f);
+            Check("Furniture Counts As Walls off: furniture and its own collider stay silent", sent.Count == 0, Describe());
 
             Settle();
             right.localPosition = AheadOf(0.25f);
             Show(wardrobe, right.localPosition + new Vector3(0f, 0f, 0.2f));
             Advance(1f);
             Check("A wall behind furniture is still felt", Plays(RightPalm) > 0, Describe());
+            Configure(so => so.FindProperty("furnitureCountsAsWalls").boolValue = true);
 
             // Doors
             Settle();
@@ -247,6 +261,11 @@ public static class StickiesSelfTest
             Advance(1f);
             Check("A door with its collider switched off does not", sent.Count == 0, Describe());
             door.GetComponent<Collider>().enabled = true;
+
+            Settle();
+            Show(window, right.localPosition + new Vector3(0f, 0f, 0.2f));
+            Advance(1f);
+            Check("A window counts as a wall", Plays(RightPalm) > 0, Describe());
 
             // Steady at a zone edge
             Settle();
@@ -458,6 +477,7 @@ public static class StickiesSelfTest
             wardrobe.gameObject.SetActive(false);
             person.gameObject.SetActive(false);
             door.gameObject.SetActive(false);
+            window.gameObject.SetActive(false);
         }
 
         /// <summary>Right hand position that puts its Stickies <paramref name="gap"/> metres short of

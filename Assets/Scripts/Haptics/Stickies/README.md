@@ -19,11 +19,14 @@ Tracked hand + Sticky offset  ->  wall colliders around that point  ->  distance
   wrist (x = right, y = out of the back of the hand, z = toward the fingertips, palm down). The
   hand comes from `HandTrackingAvatarTarget`, so it follows controllers and tracked hands alike.
   When tracking is lost, that hand's Stickies go quiet.
-* **What counts as a wall.** Only colliders of the virtual house: any solid collider under an
-  object named `Walls` (the house generator merges each room's walls into one), plus closed doors
-  (`Door`, `Door_Interior`...) whose collider is enabled. You can add layers.
+* **What counts as a wall.** Only the hard parts of the virtual house: any solid collider under an
+  object named `Walls` (the house generator merges each room's walls into one), closed doors
+  (`Door`, `Door_Interior`...) and windows whose collider is enabled, and furniture. Furniture is
+  felt through the `PlayerBlocker` box that also stops the player walking through it (see
+  `Assets/Scripts/PlayerBlocker.cs`; rugs and paintings have none), never through its own
+  colliders. Each of doors, windows and furniture has its own toggle. You can add layers.
 * **What never counts.** Other Stickies (they have no colliders and cannot sense each other),
-  hands, other players, furniture, floors, and the real room. Triggers are ignored because every
+  hands, other players, floors, and the real room. Triggers are ignored because every
   `Walls` object also carries a room-sized fire trigger, and so is the `NoCollision` layer, which
   holds the fire hitboxes.
 * **How distance is found.** A sphere around the Sticky is shrunk until it only just touches a

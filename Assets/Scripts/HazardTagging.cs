@@ -89,6 +89,10 @@ public class HazardTagging : MonoBehaviour
             if (child.name.StartsWith("Floor_") || child.name.StartsWith("Room_") || child.name.StartsWith("Teleport Area") || child.name.StartsWith("Hitbox"))
                 continue;
 
+            // Skip furniture's player blockers: a fire profile would take over their box and make it a trigger
+            if (PlayerBlocker.IsBlocker(child))
+                continue;
+
             // Skip the front door's hinge: it's an empty pivot, and a fire profile would hang a 1 m box and
             // a solid Hitbox off it at floor level. The door itself under it is still tagged
             if (child.GetComponent<TouchDoor>() != null)

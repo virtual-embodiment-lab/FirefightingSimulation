@@ -44,7 +44,7 @@ public sealed class ThermalTemperatureDisplay : MonoBehaviour
     private float MeasureCenterPoint()
     {
         Ray ray = thermalCamera.ViewportPointToRay(new Vector3(0.5f, 0.5f));
-        if (!Physics.Raycast(ray, out RaycastHit hit, maximumDistance, measurementLayers,
+        if (!Physics.Raycast(ray, out RaycastHit hit, maximumDistance, PlayerBlocker.Exclude(measurementLayers),
                 QueryTriggerInteraction.Ignore))
         {
             return AmbientCelsius;

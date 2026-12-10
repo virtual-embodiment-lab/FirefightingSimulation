@@ -293,7 +293,7 @@ public class RoomDecoration : MonoBehaviour
 
                 if (room.Tiles.Contains(rugTile))
                 {
-                    MakeWalkable(SpawnFurniture(rug3Prefab, rugTile, sinkEdge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles));
+                    MakeWalkable(SpawnFurniture(rug3Prefab, rugTile, sinkEdge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, blocksPlayer: false));
                 }
             }
         }
@@ -425,7 +425,7 @@ public class RoomDecoration : MonoBehaviour
                 {
                     int randIdx = Random.Range(0, edges.Count);
                     var edge = edges[randIdx];
-                    if (SpawnWallItem(wallLampPrefab, edge.tile, edge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles))
+                    if (SpawnWallItem(wallLampPrefab, edge.tile, edge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, blocksPlayer: true))
                     {
                         edges.RemoveAt(randIdx);
                     }
@@ -445,6 +445,8 @@ public class RoomDecoration : MonoBehaviour
             GameObject table = Instantiate(tablePrefab, centerPos, Quaternion.identity, room.RoomObject.transform);
             AddFireProfileCollider(table);
             table.transform.position = new Vector3(centerPos.x, floorY + CalculateVerticalOffset(table), centerPos.z);
+
+            PlayerBlocker.AddTo(table);
 
             BoxCollider tableCol = table.GetComponent<BoxCollider>();
             if (tableCol != null) space.Furniture.Add(GetFootprint(table, tableCol));
@@ -471,7 +473,7 @@ public class RoomDecoration : MonoBehaviour
         GameObject chosenRug = validRugs[Random.Range(0, validRugs.Length)];
         Vector2Int center = GetRoomCenter(room.Tiles);
 
-        MakeWalkable(SpawnFurniture(chosenRug, center, Vector3.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, alignToWall: false));
+        MakeWalkable(SpawnFurniture(chosenRug, center, Vector3.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, alignToWall: false, blocksPlayer: false));
     }
 
     // Rugs lie flat on the floor, so strip their solid colliders: they block VR movement and teleport rays (Rug1's
@@ -576,9 +578,12 @@ public class RoomDecoration : MonoBehaviour
             float offset = instance.transform.position.y - instanceMinY;
             instance.transform.position = new Vector3(pos.x, pos.y + offset, pos.z);
         }
+
+        PlayerBlocker.AddTo(instance);
     }
 
-    private bool SpawnWallItem(GameObject prefab, Vector2Int tile, Vector3 forward, Transform parent, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles, float height = 1.7f)
+    // blocksPlayer is for fixtures like wall lamps; flat wall art stays without a player blocker
+    private bool SpawnWallItem(GameObject prefab, Vector2Int tile, Vector3 forward, Transform parent, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles, float height = 1.7f, bool blocksPlayer = false)
     {
         if (prefab == null) return false;
 
@@ -626,6 +631,9 @@ public class RoomDecoration : MonoBehaviour
 
             foreach (Collider col in allColliders) col.enabled = true;
         }
+
+        if (blocksPlayer)
+            PlayerBlocker.AddTo(instance);
 
         return true;
     }
@@ -706,7 +714,8 @@ public class RoomDecoration : MonoBehaviour
         return hasBounds ? combinedBounds : new Bounds(Vector3.zero, Vector3.one);
     }
 
-    private GameObject SpawnFurniture(GameObject prefab, Vector2Int tile, Vector3 forward, Transform parent, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles, RoomSpace space = null, bool alignToWall = true)
+    // blocksPlayer adds the box that stops the VR player walking through the piece; rugs pass false
+    private GameObject SpawnFurniture(GameObject prefab, Vector2Int tile, Vector3 forward, Transform parent, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles, RoomSpace space = null, bool alignToWall = true, bool blocksPlayer = true)
     {
         // Rooms on upper floors sit higher up, so spawn on this room's floor rather than at ground level
         float floorY = parent.position.y;
@@ -753,6 +762,9 @@ public class RoomDecoration : MonoBehaviour
 
         float yOffset = CalculateVerticalOffset(instance);
         instance.transform.position = new Vector3(instance.transform.position.x, floorY + yOffset, instance.transform.position.z);
+
+        if (blocksPlayer)
+            PlayerBlocker.AddTo(instance);
 
         return instance;
     }

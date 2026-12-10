@@ -114,7 +114,7 @@ public sealed class ThermalRadiationManager : MonoBehaviour
             origin,
             RadiationRadius,
             nearbyColliders,
-            Physics.AllLayers,
+            PlayerBlocker.Exclude(Physics.AllLayers),
             QueryTriggerInteraction.Ignore);
 
         for (int i = 0; i < hitCount && added < budget; i++)
@@ -226,7 +226,7 @@ public sealed class ThermalRadiationManager : MonoBehaviour
             origin,
             delta / distance,
             distance,
-            Physics.AllLayers,
+            PlayerBlocker.Exclude(Physics.AllLayers),
             QueryTriggerInteraction.Ignore);
 
         for (int i = 0; i < hits.Length; i++)

@@ -250,8 +250,11 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     [Min(0f)]
     public float particleCeilingMargin = 0.45f;
 
-    [Tooltip("Colliders that stop free drift. Smoke keeps the part of its speed that slides along the surface.")]
+    [Tooltip("Colliders that stop free drift. Smoke keeps the part of its speed that slides along the surface. Furniture player blockers are always left out.")]
     public LayerMask obstacleMask = ~0;
+
+    // Furniture's PlayerBlocker boxes only stop the VR player, so smoke drifts as if they weren't there
+    int ObstacleLayers => PlayerBlocker.Exclude(obstacleMask);
 
     [Tooltip("Seconds a new volume takes to fade up to the current fire output.")]
     [Min(0f)]
@@ -1189,7 +1192,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     {
         closest = default;
         RaycastHit[] hits = castHits;
-        int count = Physics.SphereCastNonAlloc(position, radius, direction, hits, distance, obstacleMask, QueryTriggerInteraction.Ignore);
+        int count = Physics.SphereCastNonAlloc(position, radius, direction, hits, distance, ObstacleLayers, QueryTriggerInteraction.Ignore);
         float best = float.MaxValue;
         bool found = false;
         for (int i = 0; i < count; i++)
@@ -2641,7 +2644,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         floorY = rough.y;
         ceilingY = rough.y + 2.4f;
 
-        RaycastHit[] down = Physics.RaycastAll(rough + Vector3.up * 0.75f, Vector3.down, 8f, obstacleMask, QueryTriggerInteraction.Ignore);
+        RaycastHit[] down = Physics.RaycastAll(rough + Vector3.up * 0.75f, Vector3.down, 8f, ObstacleLayers, QueryTriggerInteraction.Ignore);
         RaycastHit floorHit = default;
         float floorScore = float.MinValue;
         bool foundFloor = false;
@@ -2665,7 +2668,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         floor = floorHit.collider;
         floorY = floorHit.point.y;
 
-        RaycastHit[] up = Physics.RaycastAll(floorHit.point + Vector3.up * 0.15f, Vector3.up, 12f, obstacleMask, QueryTriggerInteraction.Ignore);
+        RaycastHit[] up = Physics.RaycastAll(floorHit.point + Vector3.up * 0.15f, Vector3.up, 12f, ObstacleLayers, QueryTriggerInteraction.Ignore);
         RaycastHit ceilingHit = default;
         float ceilingScore = float.MinValue;
         bool foundCeiling = false;
@@ -2835,14 +2838,14 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         if (drop < bodyRadius)
             return false;
 
-        Collider[] overlaps = Physics.OverlapSphere(new Vector3(point.x, CruiseHeight(room), point.z), radius, obstacleMask, QueryTriggerInteraction.Ignore);
+        Collider[] overlaps = Physics.OverlapSphere(new Vector3(point.x, CruiseHeight(room), point.z), radius, ObstacleLayers, QueryTriggerInteraction.Ignore);
         for (int i = 0; i < overlaps.Length; i++)
         {
             if (Blocks(room, overlaps[i]))
                 return false;
         }
 
-        RaycastHit[] hits = Physics.RaycastAll(new Vector3(point.x, high, point.z), Vector3.down, drop + 3f, obstacleMask, QueryTriggerInteraction.Ignore);
+        RaycastHit[] hits = Physics.RaycastAll(new Vector3(point.x, high, point.z), Vector3.down, drop + 3f, ObstacleLayers, QueryTriggerInteraction.Ignore);
         for (int i = 0; i < hits.Length; i++)
         {
             Collider hit = hits[i].collider;
@@ -2870,7 +2873,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         if (distance < 0.0001f)
             return true;
 
-        RaycastHit[] hits = Physics.SphereCastAll(from, bodyRadius * 0.5f, delta / distance, distance, obstacleMask, QueryTriggerInteraction.Ignore);
+        RaycastHit[] hits = Physics.SphereCastAll(from, bodyRadius * 0.5f, delta / distance, distance, ObstacleLayers, QueryTriggerInteraction.Ignore);
         for (int i = 0; i < hits.Length; i++)
         {
             if (Blocks(room, hits[i].collider))
@@ -3001,7 +3004,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     /// <summary>Height of the lowest ceiling or overhang above a point, or infinity when there is none.</summary>
     float CeilingAbove(Vector3 position)
     {
-        RaycastHit[] hits = Physics.RaycastAll(position, Vector3.up, 8f, obstacleMask, QueryTriggerInteraction.Ignore);
+        RaycastHit[] hits = Physics.RaycastAll(position, Vector3.up, 8f, ObstacleLayers, QueryTriggerInteraction.Ignore);
         float underside = float.PositiveInfinity;
         for (int i = 0; i < hits.Length; i++)
         {

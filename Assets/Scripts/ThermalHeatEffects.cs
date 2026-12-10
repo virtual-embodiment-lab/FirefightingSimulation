@@ -177,7 +177,7 @@ public sealed class ThermalHeatEffects : MonoBehaviour
         Vector3 normal;
 
         if (Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit, surfaceSearchDistance,
-                heatReceivingLayers, QueryTriggerInteraction.Ignore))
+                PlayerBlocker.Exclude(heatReceivingLayers), QueryTriggerInteraction.Ignore))
         {
             point = hit.point;
             normal = hit.normal;

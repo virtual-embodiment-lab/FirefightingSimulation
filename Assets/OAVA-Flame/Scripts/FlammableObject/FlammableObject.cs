@@ -627,6 +627,13 @@ namespace Ignis
             }
         }
 
+        // The child boxes fire burns on when flammableColliders is left empty. Furniture's PlayerBlocker box
+        // only stops the VR player, so it gets no fire of its own.
+        private IEnumerable<BoxCollider> GetFireBoxesInChildren()
+        {
+            return GetComponentsInChildren<BoxCollider>().Where(box => !PlayerBlocker.IsBlocker(box));
+        }
+
         private Vector3 GetAutomaticFireOrigin()
         {
             Camera mainCamera = Camera.main;
@@ -646,7 +653,7 @@ namespace Ignis
 
             BoxCollider[] boxes = flammableColliders.Count > 0
                 ? flammableColliders.Where(box => box != null).ToArray()
-                : GetComponentsInChildren<BoxCollider>();
+                : GetFireBoxesInChildren().ToArray();
 
             if (boxes.Length > 0)
             {
@@ -826,7 +833,7 @@ namespace Ignis
 
             if (flammableColliders.Count <= 0)
             {
-                flammableColliders = GetComponentsInChildren<BoxCollider>().ToList();
+                flammableColliders = GetFireBoxesInChildren().ToList();
             }
 
             // Shader setup
@@ -849,7 +856,7 @@ namespace Ignis
 
                         triggerComp.flameObj = this;
                         triggerComp.boundBoxCollider = box;
-                        triggerComp.mask = spreadLayerMask;
+                        triggerComp.mask = PlayerBlocker.Exclude(spreadLayerMask); // Furniture player blockers don't catch fire
 
                         fireTriggers.Add(triggerComp);
 
@@ -1931,7 +1938,7 @@ namespace Ignis
 
                     triggerComp.flameObj = this;
                     triggerComp.boundBoxCollider = box;
-                    triggerComp.mask = spreadLayerMask;
+                    triggerComp.mask = PlayerBlocker.Exclude(spreadLayerMask); // Furniture player blockers don't catch fire
 
                     fireTriggers.Add(triggerComp);
 
@@ -2252,7 +2259,7 @@ namespace Ignis
                 Gizmos.color = Color.red;
                 if (flammableColliders.Count == 0)
                 {
-                    foreach (BoxCollider box in GetComponentsInChildren<BoxCollider>())
+                    foreach (BoxCollider box in GetFireBoxesInChildren())
                     {
                         Gizmos.matrix = box.transform.localToWorldMatrix;
                         Gizmos.DrawWireCube(box.center, box.size + Vector3.Scale(flameCatchAreaAddition, new Vector3(1 / box.transform.lossyScale.x, 1 / box.transform.lossyScale.y, 1 / box.transform.lossyScale.z)));

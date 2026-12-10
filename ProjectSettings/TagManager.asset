@@ -28,7 +28,7 @@ TagManager:
   - Equipment
   - LocalPlayerHead
   - LowResSmoke
-  - 
+  - PlayerBlocker
   - FarScenery
   - LowResFlames
   - HeatCue

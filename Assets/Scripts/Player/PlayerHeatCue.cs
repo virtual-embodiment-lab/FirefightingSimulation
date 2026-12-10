@@ -138,7 +138,7 @@ public sealed class PlayerHeatCue : MonoBehaviour
         Vector3 head = headsetCamera.transform.position;
         Vector3 rayStart = head + Vector3.up * 0.1f;
         int hitCount = Physics.RaycastNonAlloc(rayStart, Vector3.down, surfaceHits,
-            floorRayLength + 0.1f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            floorRayLength + 0.1f, PlayerBlocker.Exclude(Physics.DefaultRaycastLayers), QueryTriggerInteraction.Ignore);
         float nearestDistance = float.PositiveInfinity;
         float nearestFloorY = 0f;
         Transform localRig = playerController != null ? playerController.transform : transform.root;
@@ -241,7 +241,7 @@ public sealed class PlayerHeatCue : MonoBehaviour
             return false;
 
         int hitCount = Physics.RaycastNonAlloc(head, path / distance, surfaceHits,
-            distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            distance, PlayerBlocker.Exclude(Physics.DefaultRaycastLayers), QueryTriggerInteraction.Ignore);
         if (hitCount == surfaceHits.Length)
             return true;
 

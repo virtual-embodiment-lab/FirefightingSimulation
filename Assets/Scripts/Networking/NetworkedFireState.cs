@@ -66,7 +66,7 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
     [Tooltip("Radius of the sphere cast used by the fire authority to detect spraying tools hitting this fire.")]
     [SerializeField] private float sprayHitRadius = 0.1f;
 
-    [Tooltip("Layers considered when checking whether a spraying tool hits this fire.")]
+    [Tooltip("Layers considered when checking whether a spraying tool hits this fire. Furniture player blockers are always left out, like the water particles leave them out.")]
     [SerializeField] private LayerMask sprayHitMask = ~0;
 
     [Header("Shared Fire Presentation")]
@@ -1193,7 +1193,7 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
             if (nozzle == null)
                 continue;
 
-            if (!Physics.SphereCast(nozzle.position, sprayHitRadius, nozzle.forward, out RaycastHit hit, sprayer.MaxSprayDistance, sprayHitMask, QueryTriggerInteraction.Collide))
+            if (!Physics.SphereCast(nozzle.position, sprayHitRadius, nozzle.forward, out RaycastHit hit, sprayer.MaxSprayDistance, PlayerBlocker.Exclude(sprayHitMask), QueryTriggerInteraction.Collide))
                 continue;
 
             if (hit.collider.GetComponentInParent<FlammableObject>() != _flammableObject)
@@ -1863,7 +1863,7 @@ public class NetworkedFireState : RealtimeComponent<FireStateModel>
             Transform nozzle = sprayer.NozzleTransform;
             if (nozzle == null ||
                 !Physics.SphereCast(nozzle.position, sprayHitRadius, nozzle.forward, out RaycastHit hit,
-                    sprayer.MaxSprayDistance, sprayHitMask, QueryTriggerInteraction.Collide) ||
+                    sprayer.MaxSprayDistance, PlayerBlocker.Exclude(sprayHitMask), QueryTriggerInteraction.Collide) ||
                 hit.collider.GetComponentInParent<FlammableObject>() != _flammableObject)
             {
                 continue;

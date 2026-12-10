@@ -4382,7 +4382,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -41834,7 +41834,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -62109,7 +62109,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -76274,7 +76274,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -83837,7 +83837,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -123396,7 +123396,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -125302,7 +125302,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -162093,7 +162093,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10
@@ -166592,7 +166592,7 @@ Light:
   m_Type: 2
   m_Color: {r: 0.9882353, g: 0.9764706, b: 0.8509804, a: 1}
   m_Intensity: 0.2
-  m_Range: 10
+  m_Range: 4
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize: 10

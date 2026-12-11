@@ -21,10 +21,23 @@ Tracked hand + Sticky offset  ->  wall colliders around that point  ->  distance
   When tracking is lost, that hand's Stickies go quiet.
 * **What counts as a wall.** Only the hard parts of the virtual house: any solid collider under an
   object named `Walls` (the house generator merges each room's walls into one), closed doors
-  (`Door`, `Door_Interior`...) and windows whose collider is enabled, and furniture. Furniture is
-  felt through the `PlayerBlocker` box that also stops the player walking through it (see
-  `Assets/Scripts/PlayerBlocker.cs`; rugs and paintings have none), never through its own
-  colliders. Each of doors, windows and furniture has its own toggle. You can add layers.
+  (`Door`, `Door_Interior`...) and windows whose collider is enabled, and furniture. Each of doors,
+  windows and furniture has its own toggle. You can add layers.
+* **How furniture is felt.** Never through its own colliders, but through one of two stand-ins (see
+  `Assets/Scripts/PlayerBlocker.cs`):
+  * **Haptic shape**, for intricate pieces: Lamp, Small Lamp, Wall Lamp, Small Table, vase, Table,
+    Dining Table, Long Table and Chair. A `HapticShape` child in the prefab holds one mesh collider
+    per part, following the real shape, so a hand feels the lamp post, not a box around the whole
+    lamp. It sits on the `HapticShape` layer, which collides with nothing and which only the
+    Stickies read, so movement is unchanged.
+  * **PlayerBlocker box**, for everything else: the box that also stops the player walking through
+    the piece. A piece with a haptic shape keeps its box for movement, but the Stickies ignore it.
+  * Rugs and paintings have neither.
+  * To give another prefab a haptic shape, select it in the Project window and use
+    **Tools > Player Blockers > Add Haptic Shape To Selection** (or *Remove...*). Then run
+    **Tools > Player Blockers > Add To Furniture In Open Scenes** in each scene with a saved house:
+    saved houses hold copies of the furniture, not prefab links, so they need the shape copied in.
+    You can also tweak the shape by hand in the prefab, for example swap a part for a simpler collider.
 * **What never counts.** Other Stickies (they have no colliders and cannot sense each other),
   hands, other players, floors, and the real room. Triggers are ignored because every
   `Walls` object also carries a room-sized fire trigger, and so is the `NoCollision` layer, which
@@ -83,7 +96,8 @@ The self-test (`Assets/Scripts/Editor/StickiesSelfTest.cs`) builds throwaway han
 fire trigger and hitbox). It runs the component with simulated Stickies, real Unity physics and a
 simulated clock, and checks, among others: two Stickies per hand, silence away from walls, gentle
 near and stronger at every step closer, pulses that never overlap, stopping on leaving or lost
-tracking, and no reaction to other Stickies, people or furniture. It also checks that Android
+tracking, no reaction to other Stickies or people, and furniture felt through its box or, for a
+floor lamp, through its haptic shape (the post, not the box around it). It also checks that Android
 builds only get the Bluetooth permissions when a scene uses Stickies. Nothing is saved to your scene.
 
 * **In the Editor:** Tools > Stickies > **Run Self-Test (no hardware)**. Results go to the Console.
@@ -91,8 +105,9 @@ builds only get the Bluetooth permissions when a scene uses Stickies. Nothing is
   ```
   powershell -ExecutionPolicy Bypass -File Tools/StickiesSelfTest/run.ps1
   ```
-  This copies the Stickies code into a small temporary Unity project (with stand-ins for
-  the hand target and monitor mode from `Tools/StickiesSelfTest/Stubs.cs`) and runs it in batch mode.
+  This copies the Stickies code, `PlayerBlocker.cs` and the project's layer names into a small
+  temporary Unity project (with stand-ins for the hand target and monitor mode from
+  `Tools/StickiesSelfTest/Stubs.cs`) and runs it in batch mode.
   About 35 s; exit code 0 means every check passed.
 * **Headless against this project** (Unity must be closed on it):
   ```

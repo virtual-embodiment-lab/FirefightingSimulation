@@ -3,9 +3,10 @@
   Runs the Stickies wall-haptics self-test in a headless Unity, with no hardware.
 
 .DESCRIPTION
-  Copies the Stickies scripts, StickiesSelfTest.cs and StickiesAndroidManifest.cs into a small
-  throwaway Unity project under %TEMP% (with stand-ins for the hand target and monitor mode from
-  Stubs.cs), runs StickiesSelfTest.RunBatch there, and prints the PASS/FAIL lines.
+  Copies the Stickies scripts, PlayerBlocker.cs, StickiesSelfTest.cs, StickiesAndroidManifest.cs
+  and the project's layer names (TagManager.asset) into a small throwaway Unity project under
+  %TEMP% (with stand-ins for the hand target and monitor mode from Stubs.cs), runs
+  StickiesSelfTest.RunBatch there, and prints the PASS/FAIL lines.
   It never opens this project, so it works while the Editor is open. The first run takes about a
   minute to create the project; later runs reuse it.
 
@@ -25,6 +26,13 @@ if (-not $UnityPath) {
     $versionLine = Select-String -Path (Join-Path $repo "ProjectSettings\ProjectVersion.txt") -Pattern "m_EditorVersion:\s*(\S+)"
     $version = $versionLine.Matches[0].Groups[1].Value
     $UnityPath = "C:\Program Files\Unity\Hub\Editor\$version\Editor\Unity.exe"
+    if (-not (Test-Path $UnityPath)) {
+        # Hub installs elsewhere on some machines: use the open Editor of the same version, if any
+        $running = Get-Process Unity -ErrorAction SilentlyContinue |
+                   Where-Object { $_.Path -and $_.Path -like "*\$version\Editor\Unity.exe" } |
+                   Select-Object -First 1
+        if ($running) { $UnityPath = $running.Path }
+    }
 }
 if (-not (Test-Path $UnityPath)) {
     Write-Error "Unity not found at $UnityPath. Pass -UnityPath <path to Unity.exe>."
@@ -34,10 +42,13 @@ if (-not (Test-Path $UnityPath)) {
 $work = Join-Path $env:TEMP "StickiesSelfTest"
 # Fresh scripts every run; the Library folder is kept so later runs start faster.
 if (Test-Path (Join-Path $work "Assets")) { Remove-Item -Recurse -Force (Join-Path $work "Assets") }
-foreach ($dir in @("Assets\Stickies", "Assets\Stubs", "Assets\Editor", "Packages")) {
+foreach ($dir in @("Assets\Stickies", "Assets\Stubs", "Assets\Editor", "Packages", "ProjectSettings")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $work $dir) | Out-Null
 }
 Copy-Item (Join-Path $repo "Assets\Scripts\Haptics\Stickies\*.cs") (Join-Path $work "Assets\Stickies")
+# The haptics tell furniture apart by its PlayerBlocker and HapticShape layers, so bring the helper and the layer names
+Copy-Item (Join-Path $repo "Assets\Scripts\PlayerBlocker.cs") (Join-Path $work "Assets\Stickies")
+Copy-Item (Join-Path $repo "ProjectSettings\TagManager.asset") (Join-Path $work "ProjectSettings\TagManager.asset")
 Copy-Item (Join-Path $repo "Assets\Scripts\Editor\StickiesSelfTest.cs") (Join-Path $work "Assets\Editor")
 Copy-Item (Join-Path $repo "Assets\Scripts\Editor\StickiesAndroidManifest.cs") (Join-Path $work "Assets\Editor")
 Copy-Item (Join-Path $PSScriptRoot "Stubs.cs") (Join-Path $work "Assets\Stubs")

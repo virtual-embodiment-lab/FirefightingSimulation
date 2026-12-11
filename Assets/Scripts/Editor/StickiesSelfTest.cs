@@ -13,6 +13,7 @@ using UnityEngine;
 /// the open scene (so its geometry cannot interfere), the hands are moved through a series of
 /// situations, and every Motor Command the component sends is checked. The room is put together
 /// like the house generator's: one non-convex wall mesh, with a room-sized fire trigger on it.
+/// Furniture comes both ways it is felt: through a PlayerBlocker box, and through a haptic shape.
 /// Nothing is saved to the scene.
 ///
 /// From the Editor: Tools > Stickies > Run Self-Test (no hardware).
@@ -86,7 +87,8 @@ public static class StickiesSelfTest
         private readonly List<(float time, int slot, byte[] payload)> sent = new();
         private readonly GameObject root;
         private readonly WallProximityHaptics haptics;
-        private readonly Transform left, right, wardrobe, person, door, window;
+        private readonly Transform left, right, wardrobe, person, door, window, lamp;
+        private const float LampWidth = 0.84f, LampHeight = 1.87f, PostRadius = 0.02f; // like Interior Prefabs/Lamp
         private Mesh wallMesh;
         private float clock;
         private int checks;
@@ -112,6 +114,7 @@ public static class StickiesSelfTest
             Transform blocker = Child(wardrobe, PlayerBlocker.ObjectName, Vector3.zero);
             blocker.gameObject.layer = Mathf.Max(PlayerBlocker.Layer, 0);
             blocker.gameObject.AddComponent<BoxCollider>();
+            lamp = BuildLamp();
             person = Box(root.transform, "Other player", new Vector3(0.4f, 1.8f, 0.3f));
             door = Box(root.transform, "Door(Clone)", new Vector3(0.9f, 2f, 0.05f));
             window = Box(root.transform, "Window(Clone)", new Vector3(1f, 1.6f, 0.21f));
@@ -248,6 +251,34 @@ public static class StickiesSelfTest
             Show(wardrobe, right.localPosition + new Vector3(0f, 0f, 0.2f));
             Advance(1f);
             Check("A wall behind furniture is still felt", Plays(RightPalm) > 0, Describe());
+            Configure(so => so.FindProperty("furnitureCountsAsWalls").boolValue = true);
+
+            // Furniture with a haptic shape is felt by its real shape, not by the box around it
+            Vector3 lampHand = new Vector3(0.25f, 0.9f, 0f); // below the shade, level with the post
+            Vector3 palm = lampHand + haptics.Slots[RightPalm].offset;
+            Vector3 PostAhead(float gap) => new Vector3(palm.x, 0f, palm.z + gap + PostRadius);
+
+            Settle();
+            right.localPosition = lampHand;
+            Show(lamp, PostAhead(0.2f));
+            Advance(1f);
+            float measured = haptics.Slots[RightPalm].wallDistance;
+            Check("A lamp is felt by its haptic shape: its post 0.20 m away measures 0.20 m",
+                Plays(RightPalm) > 0 && Mathf.Abs(measured - 0.2f) < 0.01f,
+                PlayerBlocker.ShapeLayer < 0 ? "the project has no HapticShape layer" : $"measured {measured:0.000} m | {Describe()}");
+
+            Settle();
+            right.localPosition = lampHand;
+            Show(lamp, PostAhead(0.36f)); // the hand is inside the lamp's PlayerBlocker box
+            Advance(2f);
+            Check("Beside the post, inside the lamp's PlayerBlocker box, it stays silent", sent.Count == 0, Describe());
+
+            Settle();
+            Configure(so => so.FindProperty("furnitureCountsAsWalls").boolValue = false);
+            right.localPosition = lampHand;
+            Show(lamp, PostAhead(0.2f));
+            Advance(2f);
+            Check("Furniture Counts As Walls off: haptic shapes stay silent too", sent.Count == 0, Describe());
             Configure(so => so.FindProperty("furnitureCountsAsWalls").boolValue = true);
 
             // Doors
@@ -475,6 +506,7 @@ public static class StickiesSelfTest
             right.localPosition = RightRest;
             left.localRotation = right.localRotation = Quaternion.identity;
             wardrobe.gameObject.SetActive(false);
+            lamp.gameObject.SetActive(false);
             person.gameObject.SetActive(false);
             door.gameObject.SetActive(false);
             window.gameObject.SetActive(false);
@@ -520,6 +552,45 @@ public static class StickiesSelfTest
             BoxCollider solid = hitbox.gameObject.AddComponent<BoxCollider>();
             solid.center = fireTrigger.center;
             solid.size = fireTrigger.size;
+        }
+
+        /// <summary>A floor lamp as Interior Prefabs/Lamp is set up: its own solid box (the fire
+        /// volume), the PlayerBlocker box around the whole lamp, and a haptic shape made of a 4 cm
+        /// post and a shade, both non-convex mesh colliders.</summary>
+        private Transform BuildLamp()
+        {
+            var piece = new GameObject("Lamp(Clone)").transform;
+            piece.SetParent(root.transform, false);
+            var center = new Vector3(0f, LampHeight / 2f, 0f);
+            var size = new Vector3(LampWidth, LampHeight, LampWidth);
+            BoxCollider own = piece.gameObject.AddComponent<BoxCollider>();
+            own.center = center;
+            own.size = size;
+
+            Transform blocker = Child(piece, PlayerBlocker.ObjectName, Vector3.zero);
+            blocker.gameObject.layer = Mathf.Max(PlayerBlocker.Layer, 0);
+            BoxCollider box = blocker.gameObject.AddComponent<BoxCollider>();
+            box.center = center;
+            box.size = size;
+
+            GameObject cylinder = GameObject.CreatePrimitive(PrimitiveType.Cylinder); // 2 m tall, 1 m across
+            Mesh cylinderMesh = cylinder.GetComponent<MeshFilter>().sharedMesh;
+            UnityEngine.Object.DestroyImmediate(cylinder);
+
+            Transform shape = Child(piece, PlayerBlocker.ShapeObjectName, Vector3.zero);
+            ShapePart(shape, "pole_1", cylinderMesh, new Vector3(0f, 0.75f, 0f), new Vector3(PostRadius * 2f, 0.75f, PostRadius * 2f));
+            ShapePart(shape, "lamp_1", cylinderMesh, new Vector3(0f, 1.67f, 0f), new Vector3(0.8f, 0.19f, 0.8f));
+            return piece;
+        }
+
+        private static void ShapePart(Transform shape, string name, Mesh mesh, Vector3 position, Vector3 scale)
+        {
+            int layer = Mathf.Max(PlayerBlocker.ShapeLayer, 0);
+            shape.gameObject.layer = layer;
+            Transform part = Child(shape, name, position);
+            part.localScale = scale;
+            part.gameObject.layer = layer;
+            part.gameObject.AddComponent<MeshCollider>().sharedMesh = mesh;
         }
 
         private static CombineInstance WallTile(Mesh mesh, Vector3 center, Vector3 size) =>

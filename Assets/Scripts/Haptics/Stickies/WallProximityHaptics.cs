@@ -81,9 +81,11 @@ namespace Firefighting.Haptics.Stickies
     /// Every sensing tick, each Sticky looks for wall colliders around its own position on the
     /// tracked hand. The distance to the nearest one picks a proximity zone: gentle vibration when
     /// a wall is near, stronger the closer it gets, silence when none is in range. Only the hard
-    /// parts of the virtual house count: walls, doors, windows, and furniture (through the
-    /// PlayerBlocker box the house generator gives each piece). Stickies have no colliders and never
-    /// sense each other, hands, other players, floors, or the real room.
+    /// parts of the virtual house count: walls, doors, windows, and furniture. Furniture is felt
+    /// through its haptic shape when it has one (lamps, tables, chairs, the vase: mesh colliders
+    /// that follow the real shape), otherwise through the PlayerBlocker box the house generator gives
+    /// each piece. Stickies have no colliders and never sense each other, hands, other players,
+    /// floors, or the real room.
     ///
     /// Vibration is sent as single short pulses that end before the next one starts, so each pulse
     /// carries the strength for the current distance, and a dropped link never leaves a motor
@@ -132,7 +134,7 @@ namespace Firefighting.Haptics.Stickies
         [SerializeField, Tooltip("Windows with an enabled, solid collider count too.")]
         private bool windowsCountAsWalls = true;
         [SerializeField] private string[] windowObjectNames = { "Window", "Window(Clone)" };
-        [SerializeField, Tooltip("Furniture counts too, through the PlayerBlocker box that stops the player walking through it (rugs and paintings have none). The furniture's own colliders and fire volumes never count.")]
+        [SerializeField, Tooltip("Furniture counts too: through its haptic shape (HapticShape layer, mesh colliders that follow the real shape) when it has one, otherwise through the PlayerBlocker box that stops the player walking through it. Rugs and paintings have neither. The furniture's own colliders and fire volumes never count.")]
         private bool furnitureCountsAsWalls = true;
         [SerializeField, Tooltip("Anything solid on these layers also counts as a wall.")]
         private LayerMask extraWallLayers;
@@ -199,7 +201,8 @@ namespace Firefighting.Haptics.Stickies
 
         private IStickyTransport link;
         private readonly List<SlotRuntime> runtime = new();
-        private readonly Dictionary<Collider, bool> wallCache = new();
+        private enum Surface : byte { None, Wall, Furniture }
+        private readonly Dictionary<Collider, Surface> surfaceCache = new();
         private Collider[] overlaps = new Collider[64];
 
         private HandTrackingAvatarTarget leftHand, rightHand;
@@ -258,7 +261,7 @@ namespace Firefighting.Haptics.Stickies
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            wallCache.Clear();
+            surfaceCache.Clear();
             leftHand = null;
             rightHand = null;
             nextHandSearch = 0f;
@@ -580,14 +583,23 @@ namespace Firefighting.Haptics.Stickies
         private bool IsWall(Collider collider)
         {
             if ((extraWallLayers.value & (1 << collider.gameObject.layer)) != 0) return true;
-            if (PlayerBlocker.IsBlocker(collider)) return furnitureCountsAsWalls;
 
-            if (!wallCache.TryGetValue(collider, out bool named))
+            if (!surfaceCache.TryGetValue(collider, out Surface surface))
             {
-                named = HasWallName(collider.transform);
-                wallCache[collider] = named;
+                surface = Classify(collider);
+                surfaceCache[collider] = surface;
             }
-            return named;
+            return surface == Surface.Wall || (surface == Surface.Furniture && furnitureCountsAsWalls);
+        }
+
+        private Surface Classify(Collider collider)
+        {
+            // A piece with a haptic shape is felt by its real shape, so its PlayerBlocker box (which
+            // sits on a child of the piece) is left out.
+            if (PlayerBlocker.IsShape(collider)) return Surface.Furniture;
+            if (PlayerBlocker.IsBlocker(collider))
+                return PlayerBlocker.HasShape(collider.transform.parent) ? Surface.None : Surface.Furniture;
+            return HasWallName(collider.transform) ? Surface.Wall : Surface.None;
         }
 
         private bool HasWallName(Transform t)

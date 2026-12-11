@@ -16,9 +16,11 @@ using UnityEngine.XR;
 ///   ... -e perf probe
 ///     also turns likely costs off one at a time, with the untouched scene
 ///     measured between each, and logs what each one saves. The view is held
-///     about 2 m from the fire at standing eye height, facing it, so the
-///     headset can rest on a table (with its proximity sensor off or covered)
-/// GPU and render thread times need Frame Timing Stats in Player Settings.
+///     at the spawn facing the house, then (once the probe has lit the nearest
+///     stove, see Steps) about 2 m from the fire at standing eye height, so
+///     the headset can rest on a table (with its proximity sensor off or covered)
+/// GPU and render thread times need Frame Timing Stats in Player Settings;
+/// the GPU time Unity reports reads 0 on Quest, so use VrApi's App= in logcat.
 /// </summary>
 public sealed class QuestPerfProbe : MonoBehaviour
 {
@@ -28,8 +30,10 @@ public sealed class QuestPerfProbe : MonoBehaviour
     // within a few seconds.
     const float SettleSeconds = 4f;
     const float MeasureSeconds = 4f;
-    // Time for the smoke to build around the fire before measuring.
-    const float ProbeStartSeconds = 30f;
+    // Time for the scene to load and settle before the first step.
+    const float ProbeStartSeconds = 25f;
+    // Time for the smoke to build around a newly lit fire before measuring.
+    const float FireBuildSeconds = 45f;
     // Two rounds agreed to about 1 FPS; one keeps the run under 3 minutes.
     const int ProbeRounds = 1;
 
@@ -44,8 +48,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
 
     struct Window
     {
-        public int frames;
-        public double seconds, cpuMain, cpuRender, gpu;
+        public int frames, hitches;
+        public double seconds, cpuMain, cpuRender, gpu, longest;
 
         public void Add(float delta, FrameTiming timing)
         {
@@ -54,6 +58,11 @@ public sealed class QuestPerfProbe : MonoBehaviour
             cpuMain += timing.cpuMainThreadFrameTime;
             cpuRender += timing.cpuRenderThreadFrameTime;
             gpu += timing.gpuFrameTime;
+            if (delta > longest)
+                longest = delta;
+            // Longer than 1.5 frames at 72 Hz: at least one refresh was missed.
+            if (delta > 1.5f / 72f)
+                hitches++;
         }
 
         public string Describe()
@@ -63,7 +72,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
             return "fps=" + (frames / seconds).ToString("F1") +
                    " cpuMain=" + (cpuMain / frames).ToString("F2") +
                    " cpuRender=" + (cpuRender / frames).ToString("F2") +
-                   " gpu=" + (gpu / frames).ToString("F2") + " ms";
+                   " gpu=" + (gpu / frames).ToString("F2") + " ms" +
+                   " longest=" + (longest * 1000.0).ToString("F1") + " ms missed=" + hitches + "/" + frames;
         }
     }
 
@@ -73,34 +83,174 @@ public sealed class QuestPerfProbe : MonoBehaviour
         public System.Func<QuestPerfProbe, System.Action> apply;
     }
 
-    // Measured standing in the burning room, where the frame rate drops: what
-    // drawing the flames at low resolution saves, and what each kind of fire
-    // effect still costs. Earlier runs (2026-11-19, in APK_OPTIMIZATION_NOTES.md)
-    // measured the skyline, smoke scale and plume size budgets; lamp shadows and
-    // 8-bit smoke made no difference.
-    // Run 5 (2026-11-19) found the composite's own render-graph pass split the
-    // frame's render pass (~5 ms even with nothing drawn); the composite now
-    // draws inside URP's transparent pass. These steps check that the empty
-    // pass is now cheap, and what the effects cost against URP drawing them
-    // itself (smoke-full-res puts them back on their own layers).
+    const string LightFireLabel = "light-fire";
+
+    // The run has two parts. First the view is held at the player's spawn,
+    // facing the house, with no fire: the scene's own cost (geometry, shadows,
+    // post-processing, eye buffer settings). Then light-fire sets the stove
+    // nearest the spawn on fire (unless something already burns), waits for
+    // the smoke to build, and the view moves next to it for the worst case.
+    // Earlier runs (2026-11-19, in APK_OPTIMIZATION_NOTES.md) measured what each
+    // fire effect costs at the stove; these steps measure the render settings.
+    // perf-sustained-high cannot be undone (the default level is unknown), so
+    // it comes last.
     static readonly Step[] Steps =
     {
         new Step { label = "baseline", apply = p => null },
-        new Step { label = "no-fire-effects", apply = p => p.HideAllFireEffects() },
-        new Step { label = "empty-pass", apply = p => p.All(p.HideAllFireEffects(), p.WithLowResDebug(true, false, false)) },
-        new Step { label = "empty-no-composite", apply = p => p.All(p.HideAllFireEffects(), p.WithLowResDebug(true, false, true)) },
+        new Step { label = "post-off", apply = p => p.WithoutPostProcessing() },
+        new Step { label = "eye-1.1", apply = p => p.WithEyeResolution(1.1f) },
+        new Step { label = "eye-1.2", apply = p => p.WithEyeResolution(1.2f) },
+        new Step { label = "eye-1.2-post-off", apply = p => p.All(p.WithEyeResolution(1.2f), p.WithoutPostProcessing()) },
         new Step { label = "baseline", apply = p => null },
-        new Step { label = "smoke-full-res", apply = p => p.WithLowResSmoke(false) },
-        new Step { label = "flames-full-res", apply = p => p.WithLowResFlames(false) },
+        new Step { label = "foveation-1.0", apply = p => p.WithFoveation(1f) },
+        new Step { label = "no-skyline", apply = p => p.Hide("Silhouettes") },
+        new Step { label = "skyline-no-shadows", apply = p => p.WithoutShadowsFrom("Silhouettes") },
+        new Step { label = "no-neighborhood", apply = p => p.Hide("Neighborhood", "Buildings") },
         new Step { label = "baseline", apply = p => null },
-        new Step { label = "no-flames", apply = p => p.HideEffects("Flame_box") },
-        new Step { label = "no-plume", apply = p => p.HideEffects("Only_smoke_plume") },
-        new Step { label = "no-room-smoke", apply = p => p.HideEffects("Only_smoke") },
-        new Step { label = "baseline", apply = p => null },
-        new Step { label = "smoke-scale-0.25", apply = p => p.WithSmokeScale(0.25f) },
-        new Step { label = "smoke-cap-1.0", apply = p => p.WithSmokeNearBudget(1f, 0f) },
-        new Step { label = "baseline", apply = p => null },
+        new Step { label = LightFireLabel, apply = p => p.LightFire() },
+        // The smoke keeps building, so every change sits between two baselines.
+        new Step { label = "fire-baseline", apply = p => null },
+        new Step { label = "fire-foveation-1.0", apply = p => p.WithFoveation(1f) },
+        new Step { label = "fire-baseline", apply = p => null },
+        new Step { label = "fire-eye-1.2", apply = p => p.WithEyeResolution(1.2f) },
+        new Step { label = "fire-baseline", apply = p => null },
+        new Step { label = "fire-smoke-0.25", apply = p => p.WithSmokeScale(0.25f) },
+        new Step { label = "fire-baseline", apply = p => null },
+        new Step { label = "fire-post-off", apply = p => p.WithoutPostProcessing() },
+        new Step { label = "fire-baseline", apply = p => null },
+        new Step { label = "fire-no-fire-effects", apply = p => p.HideAllFireEffects() },
+        new Step { label = "fire-baseline", apply = p => null },
+        // Last: turning networked fire scripts off and on again may leave them changed.
+        new Step { label = "no-idle-fire-scripts", apply = p => p.WithoutIdleFireScripts() },
     };
+
+    System.Action WithoutShadowsFrom(params string[] roots)
+    {
+        var restore = new List<(Renderer renderer, UnityEngine.Rendering.ShadowCastingMode mode)>();
+        foreach (string root in roots)
+        {
+            GameObject found = GameObject.Find(root);
+            if (found == null)
+                continue;
+            foreach (Renderer renderer in found.GetComponentsInChildren<Renderer>())
+            {
+                restore.Add((renderer, renderer.shadowCastingMode));
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+        }
+
+        return () =>
+        {
+            foreach (var (renderer, mode) in restore)
+                if (renderer != null)
+                    renderer.shadowCastingMode = mode;
+        };
+    }
+
+    /// <summary>
+    /// Turns off the per-frame fire scripts on every object that is not burning
+    /// (hundreds per house: FlammableObject, FireProfileController,
+    /// NetworkedFireState, HazardTemperature), to see what they cost the CPU.
+    /// </summary>
+    System.Action WithoutIdleFireScripts()
+    {
+        var off = new List<Behaviour>();
+        foreach (FlammableObject flammable in FindObjectsByType<FlammableObject>(FindObjectsSortMode.None))
+        {
+            if (flammable.onFire)
+                continue;
+            foreach (MonoBehaviour behaviour in flammable.GetComponents<MonoBehaviour>())
+            {
+                string type = behaviour.GetType().Name;
+                if (!behaviour.enabled || (type != "FlammableObject" && type != "FireProfileController" && type != "NetworkedFireState" && type != "HazardTemperature"))
+                    continue;
+                behaviour.enabled = false;
+                off.Add(behaviour);
+            }
+        }
+        Debug.Log("[QuestPerf] turned off " + off.Count + " idle fire scripts");
+        return () =>
+        {
+            foreach (Behaviour behaviour in off)
+                if (behaviour != null)
+                    behaviour.enabled = true;
+        };
+    }
+
+    System.Action WithMsaa(int samples)
+    {
+        UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+        if (asset == null)
+            return null;
+        int before = asset.msaaSampleCount;
+        asset.msaaSampleCount = samples;
+        return () => asset.msaaSampleCount = before;
+    }
+
+    /// <summary>
+    /// Asks the runtime for a CPU and GPU performance level (XR_EXT_performance_settings).
+    /// Needs the XR Performance Settings OpenXR feature in the build; without it
+    /// the call does nothing and says so. There is no way back to the default.
+    /// </summary>
+    System.Action WithPerformanceLevel(UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings.PerformanceLevelHint level)
+    {
+        bool cpu = UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings.XrPerformanceSettingsFeature.SetPerformanceLevelHint(
+            UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings.PerformanceDomain.Cpu, level);
+        bool gpu = UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings.XrPerformanceSettingsFeature.SetPerformanceLevelHint(
+            UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings.PerformanceDomain.Gpu, level);
+        Debug.Log("[QuestPerf] performance level " + level + ": cpu " + (cpu ? "set" : "refused") + ", gpu " + (gpu ? "set" : "refused"));
+        return null;
+    }
+
+    FlammableObject litFire;
+
+    /// <summary>Sets the stove nearest the spawn on fire, unless a fire already burns.</summary>
+    System.Action LightFire()
+    {
+        foreach (FlammableObject candidate in FindObjectsByType<FlammableObject>(FindObjectsSortMode.None))
+        {
+            if (candidate.onFire)
+            {
+                Debug.Log("[QuestPerf] " + candidate.name + " already burns; not lighting another fire");
+                return null;
+            }
+        }
+
+        FlammableObject fire = FindStoveNear(spawnEye);
+        if (fire == null)
+        {
+            Debug.Log("[QuestPerf] found nothing to set on fire");
+            return null;
+        }
+
+        litFire = fire;
+        fire.SetOnFireFromCenter();
+        viewPlaced = false;
+        Debug.Log("[QuestPerf] set " + fire.name + " at " + fire.transform.position.ToString("F2") + " on fire");
+        return null;
+    }
+
+    /// <summary>The stove nearest a point, or the nearest flammable object when there is no stove.</summary>
+    static FlammableObject FindStoveNear(Vector3 point)
+    {
+        FlammableObject nearestStove = null, nearest = null;
+        float stoveDistance = float.MaxValue, distance = float.MaxValue;
+        foreach (FlammableObject candidate in FindObjectsByType<FlammableObject>(FindObjectsSortMode.None))
+        {
+            float d = (candidate.transform.position - point).sqrMagnitude;
+            if (d < distance)
+            {
+                distance = d;
+                nearest = candidate;
+            }
+            if (d < stoveDistance && candidate.name.IndexOf("Stove", System.StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                stoveDistance = d;
+                nearestStove = candidate;
+            }
+        }
+        return nearestStove != null ? nearestStove : nearest;
+    }
 
     System.Action HideAllFireEffects()
     {
@@ -237,11 +387,16 @@ public sealed class QuestPerfProbe : MonoBehaviour
     Vector3 viewPoint;
     Vector3 viewTarget;
     float nextViewSearch;
+    bool spawnFound;
+    Vector3 spawnEye;
+    bool reported;
 
     void Update()
     {
         if (probe)
-            HoldViewAtFire();
+            HoldView();
+        if (!reported && Time.realtimeSinceStartup > 10f)
+            ReportSetup();
 
         FrameTimingManager.CaptureFrameTimings();
         if (FrameTimingManager.GetLatestTimings(1, timings) < 1)
@@ -259,23 +414,75 @@ public sealed class QuestPerfProbe : MonoBehaviour
             AdvanceProbe(delta);
     }
 
-    /// <summary>
-    /// Keeps the camera at a fixed spot facing the burning fire, by moving and
-    /// turning the XR rig every frame, so the measurement does not depend on
-    /// where the headset is or whether anyone is wearing it.
-    /// </summary>
-    void HoldViewAtFire()
+    /// <summary>The render settings the run measures against, once the XR display is up.</summary>
+    void ReportSetup()
     {
-        if (!viewPlaced)
+        SubsystemManager.GetSubsystems(displays);
+        string display = null;
+        foreach (XRDisplaySubsystem subsystem in displays)
+        {
+            if (!subsystem.running)
+                continue;
+            subsystem.TryGetDisplayRefreshRate(out float refresh);
+            display = "refresh=" + refresh.ToString("F0") + " Hz foveation=" + subsystem.foveatedRenderingLevel.ToString("F2");
+        }
+        if (display == null || XRSettings.eyeTextureWidth == 0)
+            return;
+        reported = true;
+
+        UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+        Camera camera = Camera.main;
+        Debug.Log("[QuestPerf] setup: eye " + XRSettings.eyeTextureWidth + "x" + XRSettings.eyeTextureHeight +
+                  " scale=" + XRSettings.eyeTextureResolutionScale.ToString("F2") + " " + display +
+                  " msaa=" + (asset != null ? asset.msaaSampleCount : 0) +
+                  " renderScale=" + (asset != null ? asset.renderScale : 0f).ToString("F2") +
+                  " quality=" + QualitySettings.names[QualitySettings.GetQualityLevel()] +
+                  " post=" + (camera != null && camera.GetUniversalAdditionalCameraData().renderPostProcessing) +
+                  " aniso=" + QualitySettings.anisotropicFiltering);
+    }
+
+    /// <summary>
+    /// Keeps the camera at a fixed spot, by moving and turning the XR rig every
+    /// frame, so the measurement does not depend on where the headset is or
+    /// whether anyone is wearing it: at the spawn facing the stove that will
+    /// burn, then next to the fire once one burns.
+    /// </summary>
+    void HoldView()
+    {
+        origin ??= FindAnyObjectByType<XROrigin>();
+        if (origin == null || origin.Camera == null)
+            return;
+
+        if (!spawnFound)
+        {
+            // The camera's first spot is the spawn; the floor under it sets the eye height.
+            spawnFound = true;
+            spawnEye = origin.Camera.transform.position;
+            // The nearest hit below that is not part of the player's own rig.
+            float floorDistance = float.MaxValue;
+            foreach (RaycastHit hit in Physics.RaycastAll(spawnEye + Vector3.up * 0.1f, Vector3.down, 4f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (hit.distance < floorDistance && !hit.transform.IsChildOf(origin.transform))
+                    floorDistance = hit.distance;
+            }
+            if (floorDistance < float.MaxValue)
+                spawnEye.y = spawnEye.y + 0.1f - floorDistance + EyeHeight;
+            FlammableObject stove = FindStoveNear(spawnEye);
+            viewPoint = spawnEye;
+            viewTarget = stove != null ? stove.transform.position : spawnEye + origin.Camera.transform.forward;
+            Debug.Log("[QuestPerf] holding the view at the spawn " + viewPoint.ToString("F2") + ", facing " + viewTarget.ToString("F2"));
+        }
+
+        bool firePhase = stepIndex >= 0 && System.Array.FindIndex(Steps, s => s.label == LightFireLabel) <= stepIndex % Steps.Length;
+        if (firePhase && !viewPlaced)
         {
             if (Time.realtimeSinceStartup < nextViewSearch)
                 return;
             nextViewSearch = Time.realtimeSinceStartup + 1f;
-            origin = FindAnyObjectByType<XROrigin>();
-            if (origin == null || origin.Camera == null || !TryFindViewOfFire(out viewPoint, out viewTarget))
+            if (!TryFindViewOfFire(litFire, out viewPoint, out viewTarget))
                 return;
             viewPlaced = true;
-            Debug.Log("[QuestPerf] holding the view at " + viewPoint.ToString("F2") + ", facing " + viewTarget.ToString("F2"));
+            Debug.Log("[QuestPerf] holding the view at the fire " + viewPoint.ToString("F2") + ", facing " + viewTarget.ToString("F2"));
         }
 
         if (origin == null || origin.Camera == null)
@@ -297,17 +504,20 @@ public sealed class QuestPerfProbe : MonoBehaviour
     /// first burning fire, at standing eye height: the way out of the fire with
     /// the most open floor, found with level rays.
     /// </summary>
-    static bool TryFindViewOfFire(out Vector3 eye, out Vector3 target)
+    static bool TryFindViewOfFire(FlammableObject preferred, out Vector3 eye, out Vector3 target)
     {
         eye = target = Vector3.zero;
-        FlammableObject fire = null;
-        foreach (FlammableObject candidate in FindObjectsByType<FlammableObject>(FindObjectsSortMode.None))
+        FlammableObject fire = preferred != null && preferred.onFire ? preferred : null;
+        if (fire == null)
         {
-            if (!candidate.onFire)
-                continue;
-            fire = candidate;
-            if (candidate.setThisOnFireOnStart)
-                break;
+            foreach (FlammableObject candidate in FindObjectsByType<FlammableObject>(FindObjectsSortMode.None))
+            {
+                if (!candidate.onFire)
+                    continue;
+                fire = candidate;
+                if (candidate.setThisOnFireOnStart)
+                    break;
+            }
         }
         if (fire == null)
             return false;
@@ -350,9 +560,11 @@ public sealed class QuestPerfProbe : MonoBehaviour
             return;
         }
 
-        if (now - stepStart >= SettleSeconds)
+        // Lighting the fire waits for the smoke to build before the next step.
+        float settle = Steps[stepIndex % Steps.Length].label == LightFireLabel ? FireBuildSeconds : SettleSeconds;
+        if (now - stepStart >= settle)
             step.Add(delta, timings[0]);
-        if (now - stepStart < SettleSeconds + MeasureSeconds)
+        if (now - stepStart < settle + MeasureSeconds)
             return;
 
         Debug.Log("[QuestPerf] step " + (stepIndex / Steps.Length + 1) + "/" + ProbeRounds + " " + Steps[stepIndex % Steps.Length].label + ": " + step.Describe());
@@ -528,11 +740,19 @@ public sealed class QuestPerfProbe : MonoBehaviour
         };
     }
 
+    /// <summary>
+    /// The eye buffer's resolution as a multiple of the runtime's recommended
+    /// size. URP sets the XR display's scale from its asset's Render Scale every
+    /// frame, so that is what has to change.
+    /// </summary>
     System.Action WithEyeResolution(float scale)
     {
-        float before = XRSettings.eyeTextureResolutionScale;
-        XRSettings.eyeTextureResolutionScale = scale;
-        return () => XRSettings.eyeTextureResolutionScale = before;
+        UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+        if (asset == null)
+            return null;
+        float before = asset.renderScale;
+        asset.renderScale = scale;
+        return () => asset.renderScale = before;
     }
 
     System.Action WithFoveation(float level)

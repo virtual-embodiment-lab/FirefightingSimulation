@@ -99,39 +99,39 @@ public sealed class QuestPerfProbe : MonoBehaviour
     const string TurnAroundLabel = "turn-around";
 
     // "-e perf house": what the house itself costs, with no fire. The view
-    // moves inside, about 2 m from the stove nearest the spawn and facing it,
-    // then turns around to face the rest of the house. Each change sits
-    // between two baselines.
+    // moves inside, about 2 m from the burnable stove nearest the spawn and
+    // facing it, then turns around to face the rest of the house. Each change
+    // sits between two baselines. The house is one of the Neighborhood's, so
+    // Neighborhood cannot be hidden as a whole. Run 2026-12-11 (commit
+    // 3bc04c89, APK_OPTIMIZATION_NOTES.md) found lamps per object and
+    // foveation within noise; these steps check the baked occlusion culling,
+    // with screenshots (view-a/b against no-occlusion-a/b) to compare.
     static readonly Step[] HouseSteps =
     {
         new Step { label = "outside-baseline", apply = p => null },
+        new Step { label = "outside-no-occlusion", apply = p => p.WithoutOcclusionCulling() },
+        new Step { label = "outside-baseline", apply = p => null },
         new Step { label = GoInsideLabel, apply = p => null },
+        new Step { label = "view-a", apply = p => null },
+        new Step { label = "no-occlusion-a", apply = p => p.WithoutOcclusionCulling() },
         new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "lights-per-object-2", apply = p => p.WithLightsPerObject(2) },
+        new Step { label = "no-skyline", apply = p => p.Hide("Silhouettes") },
         new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "no-lamp-light", apply = p => p.WithLightsPerObject(0) },
+        new Step { label = "no-buildings", apply = p => p.Hide("Buildings") },
         new Step { label = "house-baseline", apply = p => null },
         new Step { label = "msaa-2x", apply = p => p.WithMsaa(2) },
         new Step { label = "house-baseline", apply = p => null },
         new Step { label = "no-sun-shadows", apply = p => p.WithoutSunShadows() },
-        new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "no-scenery-outside", apply = p => p.Hide("Silhouettes", "Neighborhood", "Buildings") },
-        new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "foveation-1.0", apply = p => p.WithFoveation(1f) },
-        new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "render-scale-0.9", apply = p => p.WithEyeResolution(0.9f) },
         new Step { label = "house-baseline", apply = p => null },
         new Step { label = TurnAroundLabel, apply = p => null },
+        new Step { label = "view-b", apply = p => null },
+        new Step { label = "no-occlusion-b", apply = p => p.WithoutOcclusionCulling() },
         new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "lights-per-object-2", apply = p => p.WithLightsPerObject(2) },
+        new Step { label = "no-skyline", apply = p => p.Hide("Silhouettes") },
         new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "no-lamp-light", apply = p => p.WithLightsPerObject(0) },
+        new Step { label = "no-buildings", apply = p => p.Hide("Buildings") },
         new Step { label = "house-baseline", apply = p => null },
         new Step { label = "msaa-2x", apply = p => p.WithMsaa(2) },
-        new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "no-sun-shadows", apply = p => p.WithoutSunShadows() },
-        new Step { label = "house-baseline", apply = p => null },
-        new Step { label = "no-scenery-outside", apply = p => p.Hide("Silhouettes", "Neighborhood", "Buildings") },
         new Step { label = "house-baseline", apply = p => null },
     };
 
@@ -330,6 +330,17 @@ public sealed class QuestPerfProbe : MonoBehaviour
         int before = asset.msaaSampleCount;
         asset.msaaSampleCount = samples;
         return () => asset.msaaSampleCount = before;
+    }
+
+    /// <summary>The headset camera ignores the scene's baked occlusion data, as before it was baked.</summary>
+    System.Action WithoutOcclusionCulling()
+    {
+        Camera camera = Camera.main;
+        if (camera == null)
+            return null;
+        bool before = camera.useOcclusionCulling;
+        camera.useOcclusionCulling = false;
+        return () => camera.useOcclusionCulling = before;
     }
 
     /// <summary>How many lamps (additional lights) may light each object: 5 since 2026-12-10, 2 before, 0 for none.</summary>

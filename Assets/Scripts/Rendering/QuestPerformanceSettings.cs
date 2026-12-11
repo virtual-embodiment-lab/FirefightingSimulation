@@ -24,6 +24,13 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     [Header("Foveated Rendering")]
     [Tooltip("0 = off, 1 = strongest. Needs the OpenXR Foveated Rendering feature set to SRP Foveation.")]
     [SerializeField, Range(0f, 1f)] private float foveationLevel = 0.5f;
+    [Tooltip("Foveation while smoke or flames are in view. Smoke fills the whole view and costs the most per pixel, and the edge of the view is soft smoke anyway. Not below Foveation Level.")]
+    [SerializeField, Range(0f, 1f)] private float smokeFoveationLevel = 1f;
+    [Tooltip("Seconds the smoke foveation stays after the last smoke leaves the view, so glancing past the edge of a plume does not switch it back and forth.")]
+    [SerializeField, Min(0f)] private float smokeFoveationHoldSeconds = 2f;
+
+    /// <summary>False keeps Foveation Level throughout, for comparing on the headset.</summary>
+    public static bool SmokeFoveation = true;
 
     [Header("OAVA Fire VFX")]
     [Tooltip("Switches the fire to the budget below. Off on the copy installed automatically.")]
@@ -65,6 +72,8 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     private const string FarSceneryLayer = "FarScenery";
     private static readonly int SmokeNearBudgetId = Shader.PropertyToID("_SmokeNearBudget");
     private readonly List<XRDisplaySubsystem> displays = new();
+    private float appliedFoveation = -1f;
+    private float lastSmokeTime = float.NegativeInfinity;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void InstallIfMissing()
@@ -102,9 +111,14 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
 
     private void Update()
     {
+        if (LowResSmokeFeature.HasSmoke)
+            lastSmokeTime = Time.unscaledTime;
+
+        bool smokeInView = SmokeFoveation && Time.unscaledTime - lastSmokeTime <= smokeFoveationHoldSeconds;
+        float level = smokeInView ? Mathf.Max(foveationLevel, smokeFoveationLevel) : foveationLevel;
         // The XR display can come up a few frames after the scene loads.
-        if (TryApplyFoveation())
-            enabled = false;
+        if (level != appliedFoveation && TryApplyFoveation(level))
+            appliedFoveation = level;
     }
 
     private void ApplyFireBudget()
@@ -246,7 +260,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         }
     }
 
-    private bool TryApplyFoveation()
+    private bool TryApplyFoveation(float level)
     {
         SubsystemManager.GetSubsystems(displays);
         bool applied = false;
@@ -255,7 +269,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
             if (!display.running)
                 continue;
 
-            display.foveatedRenderingLevel = foveationLevel;
+            display.foveatedRenderingLevel = level;
             display.foveatedRenderingFlags = XRDisplaySubsystem.FoveatedRenderingFlags.GazeAllowed;
             applied = true;
         }

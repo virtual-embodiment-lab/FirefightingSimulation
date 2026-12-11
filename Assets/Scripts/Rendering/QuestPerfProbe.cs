@@ -45,6 +45,10 @@ public sealed class QuestPerfProbe : MonoBehaviour
     int stepIndex = -1;
     float stepStart;
     System.Action undo;
+    float switchSeconds;
+    float switchScale;
+    float switchBase;
+    float nextSwitch;
 
     struct Window
     {
@@ -90,39 +94,134 @@ public sealed class QuestPerfProbe : MonoBehaviour
     // post-processing, eye buffer settings). Then light-fire sets the stove
     // nearest the spawn on fire (unless something already burns), waits for
     // the smoke to build, and the view moves next to it for the worst case.
-    // Earlier runs (2026-11-19, in APK_OPTIMIZATION_NOTES.md) measured what each
-    // fire effect costs at the stove; these steps measure the render settings.
-    // perf-sustained-high cannot be undone (the default level is unknown), so
-    // it comes last.
+    // Earlier runs (2026-11-19 and 2026-12-10, in APK_OPTIMIZATION_NOTES.md)
+    // measured what each fire effect and render setting costs; these steps
+    // check the Quest settings in QuestPerformanceSettings against the old ones.
     static readonly Step[] Steps =
     {
         new Step { label = "baseline", apply = p => null },
-        new Step { label = "post-off", apply = p => p.WithoutPostProcessing() },
-        new Step { label = "eye-1.1", apply = p => p.WithEyeResolution(1.1f) },
-        new Step { label = "eye-1.2", apply = p => p.WithEyeResolution(1.2f) },
-        new Step { label = "eye-1.2-post-off", apply = p => p.All(p.WithEyeResolution(1.2f), p.WithoutPostProcessing()) },
+        new Step { label = "render-scale-1.0", apply = p => p.WithoutSharpRenderScale() },
         new Step { label = "baseline", apply = p => null },
-        new Step { label = "foveation-1.0", apply = p => p.WithFoveation(1f) },
-        new Step { label = "no-skyline", apply = p => p.Hide("Silhouettes") },
-        new Step { label = "skyline-no-shadows", apply = p => p.WithoutShadowsFrom("Silhouettes") },
-        new Step { label = "no-neighborhood", apply = p => p.Hide("Neighborhood", "Buildings") },
+        new Step { label = "render-scale-1.0", apply = p => p.WithoutSharpRenderScale() },
+        new Step { label = "baseline", apply = p => null },
+        // The Quest settings as they were before 2026-12-11.
+        new Step { label = "old-settings", apply = p => p.WithOldQuestSettings() },
+        new Step { label = "baseline", apply = p => null },
+        new Step { label = "old-settings", apply = p => p.WithOldQuestSettings() },
         new Step { label = "baseline", apply = p => null },
         new Step { label = LightFireLabel, apply = p => p.LightFire() },
         // The smoke keeps building, so every change sits between two baselines.
         new Step { label = "fire-baseline", apply = p => null },
-        new Step { label = "fire-foveation-1.0", apply = p => p.WithFoveation(1f) },
+        new Step { label = "fire-old-settings", apply = p => p.WithOldQuestSettings() },
         new Step { label = "fire-baseline", apply = p => null },
-        new Step { label = "fire-eye-1.2", apply = p => p.WithEyeResolution(1.2f) },
+        new Step { label = "fire-old-settings", apply = p => p.WithOldQuestSettings() },
         new Step { label = "fire-baseline", apply = p => null },
-        new Step { label = "fire-smoke-0.25", apply = p => p.WithSmokeScale(0.25f) },
-        new Step { label = "fire-baseline", apply = p => null },
-        new Step { label = "fire-post-off", apply = p => p.WithoutPostProcessing() },
-        new Step { label = "fire-baseline", apply = p => null },
-        new Step { label = "fire-no-fire-effects", apply = p => p.HideAllFireEffects() },
-        new Step { label = "fire-baseline", apply = p => null },
-        // Last: turning networked fire scripts off and on again may leave them changed.
-        new Step { label = "no-idle-fire-scripts", apply = p => p.WithoutIdleFireScripts() },
     };
+
+    /// <summary>Post-processing on the headset camera all the time, as before QuestPostProcessing.</summary>
+    System.Action WithoutQuestPostProcessing()
+    {
+        QuestPostProcessing manager = FindAnyObjectByType<QuestPostProcessing>();
+        if (manager == null)
+            return null;
+
+        manager.enabled = false;
+        return () => manager.enabled = true;
+    }
+
+    /// <summary>QuestPerformanceSettings keeps the render pipeline asset's Render Scale with no smoke in view.</summary>
+    System.Action WithoutSharpRenderScale()
+    {
+        bool before = QuestPerformanceSettings.SharpWithoutSmoke;
+        QuestPerformanceSettings.SharpWithoutSmoke = false;
+        return () => QuestPerformanceSettings.SharpWithoutSmoke = before;
+    }
+
+    /// <summary>
+    /// The Quest settings before 2026-12-11: post-processing all the time,
+    /// foveation 0.5 in smoke too, smoke and flames at the renderer's 0.35 and
+    /// the eye buffers at the render pipeline asset's scale.
+    /// </summary>
+    System.Action WithOldQuestSettings()
+    {
+        return All(WithoutQuestPostProcessing(), WithoutSmokeFoveation(), WithSmokeScale(0.35f), WithoutSharpRenderScale());
+    }
+
+    /// <summary>Switches the eye buffer between its scale and this one every so many seconds.</summary>
+    System.Action WithEyeResolutionSwitching(float scale, float seconds)
+    {
+        UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+        if (asset == null)
+            return null;
+
+        float before = asset.renderScale;
+        switchBase = before;
+        switchScale = scale;
+        switchSeconds = seconds;
+        nextSwitch = Time.realtimeSinceStartup + seconds;
+        return () =>
+        {
+            switchSeconds = 0f;
+            asset.renderScale = before;
+        };
+    }
+
+    /// <summary>
+    /// Static-batches the renderers under these scene objects at runtime, the
+    /// way a build would with Batching Static set. Cannot be undone.
+    /// </summary>
+    System.Action WithBatchedScenery(params string[] roots)
+    {
+        long before = UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong();
+        foreach (string root in roots)
+        {
+            GameObject found = GameObject.Find(root);
+            if (found != null)
+                StaticBatchingUtility.Combine(found);
+        }
+
+        long added = UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong() - before;
+        Debug.Log("[QuestPerf] batched " + string.Join(", ", roots) + ", memory " + (added >= 0 ? "+" : "") + added / (1024 * 1024) + " MB");
+        return null;
+    }
+
+    System.Action WithoutFxaa()
+    {
+        Camera camera = Camera.main;
+        if (camera == null)
+            return null;
+
+        UniversalAdditionalCameraData data = camera.GetUniversalAdditionalCameraData();
+        AntialiasingMode before = data.antialiasing;
+        data.antialiasing = AntialiasingMode.None;
+        return () => data.antialiasing = before;
+    }
+
+    /// <summary>Bloom in every scene volume: on or off, with or without its high-quality filtering.</summary>
+    System.Action WithBloom(bool on, bool highQualityFiltering)
+    {
+        var restore = new List<(Bloom bloom, bool active, bool overridden, bool highQuality)>();
+        foreach (UnityEngine.Rendering.Volume volume in FindObjectsByType<UnityEngine.Rendering.Volume>(FindObjectsSortMode.None))
+        {
+            UnityEngine.Rendering.VolumeProfile profile = volume.HasInstantiatedProfile() ? volume.profile : volume.sharedProfile;
+            if (profile == null || !profile.TryGet(out Bloom bloom))
+                continue;
+
+            restore.Add((bloom, bloom.active, bloom.highQualityFiltering.overrideState, bloom.highQualityFiltering.value));
+            bloom.active = bloom.active && on;
+            bloom.highQualityFiltering.Override(highQualityFiltering);
+        }
+
+        return () =>
+        {
+            foreach (var (bloom, active, overridden, highQuality) in restore)
+            {
+                bloom.active = active;
+                bloom.highQualityFiltering.overrideState = overridden;
+                bloom.highQualityFiltering.value = highQuality;
+            }
+        };
+    }
 
     System.Action WithoutShadowsFrom(params string[] roots)
     {
@@ -560,6 +659,13 @@ public sealed class QuestPerfProbe : MonoBehaviour
             return;
         }
 
+        if (switchSeconds > 0f && now >= nextSwitch)
+        {
+            UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+            asset.renderScale = asset.renderScale == switchBase ? switchScale : switchBase;
+            nextSwitch = now + switchSeconds;
+        }
+
         // Lighting the fire waits for the smoke to build before the next step.
         float settle = Steps[stepIndex % Steps.Length].label == LightFireLabel ? FireBuildSeconds : SettleSeconds;
         if (now - stepStart >= settle)
@@ -587,6 +693,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
         stepIndex = index;
         stepStart = now;
         step = default;
+        // Lets a script on the PC time a headset screenshot to the step.
+        Debug.Log("[QuestPerf] begin " + Steps[index % Steps.Length].label);
         undo = Steps[index % Steps.Length].apply(this);
     }
 
@@ -753,6 +861,14 @@ public sealed class QuestPerfProbe : MonoBehaviour
         float before = asset.renderScale;
         asset.renderScale = scale;
         return () => asset.renderScale = before;
+    }
+
+    /// <summary>QuestPerformanceSettings keeps its normal foveation level even with smoke in view.</summary>
+    System.Action WithoutSmokeFoveation()
+    {
+        bool before = QuestPerformanceSettings.SmokeFoveation;
+        QuestPerformanceSettings.SmokeFoveation = false;
+        return () => QuestPerformanceSettings.SmokeFoveation = before;
     }
 
     System.Action WithFoveation(float level)

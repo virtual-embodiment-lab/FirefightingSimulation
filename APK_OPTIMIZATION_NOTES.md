@@ -561,3 +561,48 @@ time (8.9-13.9 ms). The GPU sits at its lowest clock (456 MHz) and is 74-78 %
 busy. AnotherScene's house run missed none in the same steps. The CPU main
 thread is 10-12 ms in Base against 8-9 ms in AnotherScene. This is the next
 thing to find: it would explain "buttery smooth, then jittering" in Base.
+
+### Base's missed frames: the thermal camera's heat update (2026-12-11, commit d8027279)
+
+Cause: `ThermalRadiationManager` ran its whole update in one frame every 0.2 s,
+the five-a-second rhythm of the missed frames. It runs only while something is
+hot: every hot surface was checked against all ~550 `HazardTemperature`
+surfaces (a native closest-point call each) with a `RaycastAll` per nearby
+pair. With Base's kitchen fire (~60 hot surfaces, 37 burning) that was 34k
+pairs and ~2,750 rays per update. In the Editor profiler (Play mode, 300
+frames) it took 8.6 ms on average in the slow frames and none otherwise, every
+~22 frames, the only marker that jumped. AnotherScene's runs had no fire, so it
+never ran there. Surfaces stay hot after the fire is out, which fits the user's
+"choppy after the fire is out".
+
+Fix: a pass is spread over frames with a fixed work budget per frame and
+applies its result to every surface at once when it ends. Within a pass,
+bounds are read once, the closest point is computed in managed code, rays reuse
+a buffer, and no ray is cast for heat that could not beat what a surface
+already got this pass. Ruled out on the way: Ignis `FireTrigger` (5 Hz too,
+but 0.15 ms a second in total).
+
+TIC heat unchanged: with the game paused, the old algorithm run on the same
+state heats the same 131 surfaces with total heat 9.65 against 9.63 applied by
+the new code. 18 surfaces differ by over 0.001 (max 0.034), less than the old
+algorithm's own change over 40 frames (25 surfaces, max 0.049).
+
+Editor, Base, fire burning: worst frame 18.3 -> 9.3 ms, slow frames
+(PlayerLoop over 1.5x median) 16 -> 0 of 300; the manager costs at most
+0.56 ms in a frame, 0.24 ms on average.
+
+Headset (questperf package built from Base, basehouse2.log and basefire2.log
+against basehouse1/basefire1; same probe steps):
+| view | before: FPS, missed, longest | after: FPS, missed, longest |
+|---|---|---|
+| outside at the spawn | 67-68, 18-20 of 270, 28 ms | 72.0, 0 of 289, 15-16 ms |
+| inside, view a | 67.3, 19 of 270, 28 ms | 72.0, 0 of 290, 15 ms |
+| inside, turned around (view b) | 66-67, 19 of 266-270, 41 ms | 72.0, 0 of 289, 15 ms |
+| 2.1 m from the burning stove | 62-65, 19-20 of 250-260, 28-43 ms | 72.0, 0-1 of 288, 15-25 ms |
+
+The CPU main thread went from 10.3-10.7 to 9.5-9.9 ms in the house. At the
+stove the GPU time also fell, 13.2-13.9 to 11.8-12.4 ms. With occlusion off the
+stove view is still GPU bound (22 ms, 42-43 FPS). Remaining: one late frame
+(25-27 ms) in two of the twelve fire steps, cause not looked at yet. The house
+run's setup line logged foveation=0.50 post=True at its start (basehouse1:
+1.00 and False); VrApi shows Fov=3 throughout both runs.

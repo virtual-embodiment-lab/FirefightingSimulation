@@ -22,6 +22,8 @@ using UnityEngine.XR;
 ///     at the spawn facing the house, then (once the probe has lit the nearest
 ///     stove, see Steps) about 2 m from the fire at standing eye height, so
 ///     the headset can rest on a table (with its proximity sensor off or covered)
+///   ... -e perf house
+///     the same with no fire, inside the house next to the stove (HouseSteps)
 /// GPU and render thread times need Frame Timing Stats in Player Settings;
 /// the GPU time Unity reports reads 0 on Quest, so use VrApi's App= in logcat.
 /// </summary>
@@ -43,6 +45,7 @@ public sealed class QuestPerfProbe : MonoBehaviour
     readonly FrameTiming[] timings = new FrameTiming[1];
     readonly List<XRDisplaySubsystem> displays = new List<XRDisplaySubsystem>();
     bool probe;
+    Step[] steps = Steps;
     bool oldSettings;
     Window log;
     Window step;
@@ -92,6 +95,45 @@ public sealed class QuestPerfProbe : MonoBehaviour
     }
 
     const string LightFireLabel = "light-fire";
+    const string GoInsideLabel = "go-inside";
+    const string TurnAroundLabel = "turn-around";
+
+    // "-e perf house": what the house itself costs, with no fire. The view
+    // moves inside, about 2 m from the stove nearest the spawn and facing it,
+    // then turns around to face the rest of the house. Each change sits
+    // between two baselines.
+    static readonly Step[] HouseSteps =
+    {
+        new Step { label = "outside-baseline", apply = p => null },
+        new Step { label = GoInsideLabel, apply = p => null },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "lights-per-object-2", apply = p => p.WithLightsPerObject(2) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "no-lamp-light", apply = p => p.WithLightsPerObject(0) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "msaa-2x", apply = p => p.WithMsaa(2) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "no-sun-shadows", apply = p => p.WithoutSunShadows() },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "no-scenery-outside", apply = p => p.Hide("Silhouettes", "Neighborhood", "Buildings") },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "foveation-1.0", apply = p => p.WithFoveation(1f) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "render-scale-0.9", apply = p => p.WithEyeResolution(0.9f) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = TurnAroundLabel, apply = p => null },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "lights-per-object-2", apply = p => p.WithLightsPerObject(2) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "no-lamp-light", apply = p => p.WithLightsPerObject(0) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "msaa-2x", apply = p => p.WithMsaa(2) },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "no-sun-shadows", apply = p => p.WithoutSunShadows() },
+        new Step { label = "house-baseline", apply = p => null },
+        new Step { label = "no-scenery-outside", apply = p => p.Hide("Silhouettes", "Neighborhood", "Buildings") },
+        new Step { label = "house-baseline", apply = p => null },
+    };
 
     // The run has two parts. First the view is held at the player's spawn,
     // facing the house, with no fire: the scene's own cost (geometry, shadows,
@@ -290,6 +332,17 @@ public sealed class QuestPerfProbe : MonoBehaviour
         return () => asset.msaaSampleCount = before;
     }
 
+    /// <summary>How many lamps (additional lights) may light each object: 5 since 2026-12-10, 2 before, 0 for none.</summary>
+    System.Action WithLightsPerObject(int count)
+    {
+        UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+        if (asset == null)
+            return null;
+        int before = asset.maxAdditionalLightsCount;
+        asset.maxAdditionalLightsCount = count;
+        return () => asset.maxAdditionalLightsCount = before;
+    }
+
     /// <summary>
     /// Asks the runtime for a CPU and GPU performance level (XR_EXT_performance_settings).
     /// Needs the XR Performance Settings OpenXR feature in the build; without it
@@ -460,7 +513,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
             return;
 
         var probe = host.AddComponent<QuestPerfProbe>();
-        probe.probe = mode == "probe";
+        probe.probe = mode == "probe" || mode == "house";
+        probe.steps = mode == "house" ? HouseSteps : Steps;
         probe.oldSettings = mode == "old";
         Debug.Log("[QuestPerf] started, mode=" + mode + ", frame timing stats " + (FrameTimingManager.IsFeatureEnabled() ? "on" : "off"));
     }
@@ -587,7 +641,7 @@ public sealed class QuestPerfProbe : MonoBehaviour
             Debug.Log("[QuestPerf] holding the view at the spawn " + viewPoint.ToString("F2") + ", facing " + viewTarget.ToString("F2"));
         }
 
-        bool firePhase = stepIndex >= 0 && System.Array.FindIndex(Steps, s => s.label == LightFireLabel) <= stepIndex % Steps.Length;
+        bool firePhase = StepReached(LightFireLabel);
         if (firePhase && !viewPlaced)
         {
             if (Time.realtimeSinceStartup < nextViewSearch)
@@ -599,10 +653,21 @@ public sealed class QuestPerfProbe : MonoBehaviour
             Debug.Log("[QuestPerf] holding the view at the fire " + viewPoint.ToString("F2") + ", facing " + viewTarget.ToString("F2"));
         }
 
+        if (!firePhase && StepReached(GoInsideLabel) && !viewPlaced)
+        {
+            FlammableObject stove = FindStoveNear(spawnEye);
+            if (stove == null || !TryFindViewOf(stove, out viewPoint, out viewTarget))
+                return;
+            viewPlaced = true;
+            Debug.Log("[QuestPerf] holding the view inside at " + viewPoint.ToString("F2") + ", facing " + viewTarget.ToString("F2"));
+        }
+
         if (origin == null || origin.Camera == null)
             return;
 
         Vector3 wanted = Vector3.ProjectOnPlane(viewTarget - viewPoint, Vector3.up);
+        if (StepReached(TurnAroundLabel))
+            wanted = -wanted;
         Vector3 facing = Vector3.ProjectOnPlane(origin.Camera.transform.forward, Vector3.up);
         if (wanted.sqrMagnitude > 0.0001f && facing.sqrMagnitude > 0.0001f)
         {
@@ -633,9 +698,22 @@ public sealed class QuestPerfProbe : MonoBehaviour
                     break;
             }
         }
-        if (fire == null)
-            return false;
+        return fire != null && TryFindViewOf(fire, out eye, out target);
+    }
 
+    /// <summary>True once the run has reached the step with this label (false when it has none).</summary>
+    bool StepReached(string label)
+    {
+        int index = System.Array.FindIndex(steps, s => s.label == label);
+        return index >= 0 && stepIndex >= 0 && index <= stepIndex % steps.Length;
+    }
+
+    /// <summary>
+    /// A spot a couple of meters from this object, at standing eye height, in
+    /// the direction with the most open floor, found with level rays.
+    /// </summary>
+    static bool TryFindViewOf(FlammableObject fire, out Vector3 eye, out Vector3 target)
+    {
         // A ray that starts inside the burning object passes through it, so
         // the first hit below its middle is the floor it stands on.
         Vector3 center = fire.transform.position;
@@ -682,18 +760,18 @@ public sealed class QuestPerfProbe : MonoBehaviour
         }
 
         // Lighting the fire waits for the smoke to build before the next step.
-        float settle = Steps[stepIndex % Steps.Length].label == LightFireLabel ? FireBuildSeconds : SettleSeconds;
+        float settle = steps[stepIndex % steps.Length].label == LightFireLabel ? FireBuildSeconds : SettleSeconds;
         if (now - stepStart >= settle)
             step.Add(delta, timings[0]);
         if (now - stepStart < settle + MeasureSeconds)
             return;
 
-        Debug.Log("[QuestPerf] step " + (stepIndex / Steps.Length + 1) + "/" + ProbeRounds + " " + Steps[stepIndex % Steps.Length].label + ": " + step.Describe());
+        Debug.Log("[QuestPerf] step " + (stepIndex / steps.Length + 1) + "/" + ProbeRounds + " " + steps[stepIndex % steps.Length].label + ": " + step.Describe());
         undo?.Invoke();
         undo = null;
 
         int next = stepIndex + 1;
-        if (next >= Steps.Length * ProbeRounds)
+        if (next >= steps.Length * ProbeRounds)
         {
             Debug.Log("[QuestPerf] probe finished");
             probe = false;
@@ -709,8 +787,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
         stepStart = now;
         step = default;
         // Lets a script on the PC time a headset screenshot to the step.
-        Debug.Log("[QuestPerf] begin " + Steps[index % Steps.Length].label);
-        undo = Steps[index % Steps.Length].apply(this);
+        Debug.Log("[QuestPerf] begin " + steps[index % steps.Length].label);
+        undo = steps[index % steps.Length].apply(this);
     }
 
     System.Action WithoutPostProcessing()

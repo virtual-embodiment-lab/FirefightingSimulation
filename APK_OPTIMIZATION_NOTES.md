@@ -1,6 +1,8 @@
 # Quest 3 APK optimization: handoff notes
 
-Branch `APKOptimization`, started 2026-11-17 from `SmokeSpread` (c32cf5bd).
+Branch `APKOptimization`, started 2026-11-17 from `SmokeSpread` (c32cf5bd); its
+work reached `dev`, and the branch was cut again from `dev` (eb2ccca0) on
+2026-12-10 for session 3 (render settings, below).
 These notes carry the state of a Claude Code session so the work can continue
 on another machine. Claude: read this whole file before continuing.
 
@@ -303,14 +305,57 @@ necessarily realistic.
   fading fine. doesn't have to be exactly 3 minutes", so the square stays.
 - Fade only, no change to the burning look; no APK built for it yet.
 
+## Session 3 (2026-12-10/11): render settings, "sharp and smooth"
+
+Scene `AnotherScene` (the build list's scene on `dev`), no fire at the start.
+QuestPerfProbe holds the view at the spawn, then lights the stove nearest it
+and holds a view 2.2 m from it. Steps alternate with baselines because the
+smoke keeps building. GPU = VrApi `App=`; budget 13.9 ms.
+
+Before (dev eb2ccca0): eye buffer 1680x1760 (render scale 1.0), MSAA 4x,
+foveation 0.5, post-processing on (scene volume: Neutral tonemapping, bloom
+0.25 at threshold 1, vignette 0.2; camera FXAA), smoke and flames at 0.35.
+
+| change (commit) | where | GPU before -> after |
+|---|---|---|
+| post-processing only while PlayerHeatCue's vignette shows (4688604c) | spawn | 12.3 -> 10.7 ms |
+| foveation 1.0 while smoke or flames are in view, 0.5 otherwise (999416c1) | stove | 42 -> 37 ms |
+| smoke and flames at 0.25 on Quest (ad23462e), user chose from screenshots | stove | 40-44 -> 33-38 ms |
+| render scale 1.2 with no smoke in view, 1.0 with smoke (35524c46) | spawn | 10.9 -> 12.0 ms |
+| all together vs. before (run 5) | spawn | 12.0 -> 12.0 ms, 72 FPS, sharper |
+| all together vs. before (run 5) | stove | 38-44 -> 30-33 ms, 22 -> 26 FPS |
+
+- Post-processing: bloom (~0) and FXAA (~0) cost nothing measurable; the cost
+  is the post path itself (an extra copy of the frame and a final pass).
+  Headset screenshots with and without it differ by 2% in color or less.
+  With smoke in view it measured no saving (likely because the low-res smoke
+  composite needs a copy of the frame anyway), and close to a fire the heat
+  cue turns it on.
+- Render scale: URP sets the XR display's scale from the pipeline asset's
+  Render Scale every frame, so `XRSettings.eyeTextureResolutionScale` set at
+  runtime does nothing; set `UniversalRenderPipeline.asset.renderScale`. In XR
+  it resizes the eye buffers with no extra copy. Each switch drops ~1 frame
+  (3 missed in 4 switches), hence the 10 s delay before growing again. 1.25
+  cost about the same as 1.2 (12.1 ms); 1.2 at the stove would cost 6-9 ms.
+- Measured and left alone: MSAA 2x (-1.7 ms, jaggier), sun shadows off
+  (-0.4 ms), skyline shadows off (0), TIC camera off (0), the OpenXR
+  performance-level hint SustainedHigh (no change: the GPU already runs at
+  level 4, 640 MHz), runtime static batching of the skyline and neighborhood
+  (0, +31 MB). Textures: 60 of 63 already at full size with mips and aniso.
+- The skyline still costs 1.4-1.7 ms (1.34M triangles in 252 copies of 3
+  meshes, 7-9 materials each) and the neighborhood ~1.6 ms: only fewer
+  triangles (simpler far meshes, or culling hidden ones) would save that.
+- At the stove the CPU main thread is ~21-22 ms (even with every fire effect
+  hidden: ~15 ms), so the fire caps near 45 FPS whatever the GPU does.
+  Idle fire scripts (1284 on objects not burning) are ~3.7 ms of it (rough).
+- Not in Unity 6000.0 / OpenXR 1.16: Multiview Render Regions (6.1+),
+  automatic dynamic resolution (6.3+), on-tile post-processing (6.3+), Meta
+  compositor sharpening.
+
 ## Next steps
 
-At the stove the frame was ~35 FPS before part 3; the fire adds about 10 ms of room
-smoke (plume ~4, lingering ~6), ~4 ms of flames and ~4 ms of the rest.
-1. Smoke and flames at 0.25 instead of 0.35: +8 FPS (43). Softer, and the
-   occlusion stair-steps get coarser: the user should judge it in the headset.
-   Separate scales for smoke and flames would need a second depth copy
-   (~0.5 ms).
+At the stove the frame is ~26 FPS after session 3 (GPU ~31 ms, CPU ~22 ms).
+1. (Done in session 3: smoke and flames at 0.25.)
 2. Near-eye card cap 1.0: +3 FPS, smaller cards right at the face.
 3. CPU: profile a development build (main thread ~10.5 ms with no fire).
 4. Only a cheaper kind of room smoke (one analytic smoke layer per room on
@@ -345,6 +390,17 @@ smoke (plume ~4, lingering ~6), ~4 ms of flames and ~4 ms of the rest.
   StandardRequest { destination = rt })` (Unity_Camera_Capture fails on the XR
   camera). In Play mode the editor uses Mobile_RPAsset, so the feature runs.
 - Never edit a .cs while the editor plays (the MCP locks until Stop).
+- Headset screenshots: `adb shell am startservice -n
+  com.oculus.metacam/.capture.CaptureService -a TAKE_SCREENSHOT` (display
+  awake), saved to `/sdcard/Oculus/Screenshots/<package>-<time>.jpg`, a
+  1440x1440 crop of one eye. The probe logs `[QuestPerf] begin <step>` so a
+  script can time one to a step. The headset may auto-sync them to the
+  owner's Meta account. From Git Bash, set `MSYS_NO_PATHCONV=1` for device
+  paths, and give `adb` `< /dev/null` inside `while read` loops.
+- Each build rewrites `ProjectSettings.asset` with the test app id and name:
+  `git checkout -- ProjectSettings/ProjectSettings.asset` afterwards (when it
+  held no real change). Unity rewrites several assets with LF endings over
+  the CRLF checkout; those diffs are empty with `--ignore-cr-at-eol`.
 - Unity MCP `Unity_RunCommand`: no System.Reflection, no HashSet; Normcore/XRI
   types only via `System.Type.GetType`; a VFX change set via a global takes
   effect the next frame (output blocks run once per frame).

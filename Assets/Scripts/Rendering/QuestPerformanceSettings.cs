@@ -58,8 +58,8 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     [Header("Smoke Resolution")]
     [Tooltip("Draws the house smoke at a lower resolution than the rest of the frame (LowResSmokeFeature on the Quest renderer), so up close it fills far fewer pixels. Soft smoke looks nearly the same.")]
     [SerializeField] private bool lowResSmoke = true;
-    [Tooltip("Width and height of the smoke as a share of the frame's. 0 keeps the renderer feature's own setting.")]
-    [SerializeField, Range(0f, 1f)] private float smokeResolution;
+    [Tooltip("Width and height of the smoke and flames as a share of the frame's. 0 keeps the renderer feature's own setting (0.35). 0.25 saves about 6-7 ms a frame next to a burning stove on Quest 3, for slightly softer smoke and duller flames.")]
+    [SerializeField, Range(0f, 1f)] private float smokeResolution = 0.25f;
     [Tooltip("Scene objects, by name, whose renderers move to the FarScenery layer, which the low-resolution smoke's depth-only copy of the scene leaves out. Only scenery that can never stand in front of the smoke: the skyline. Not the neighbor houses, which can hide the smoke venting from a window. Objects with a collider are left alone.")]
     [SerializeField] private string[] farSceneryRoots = { "Silhouettes" };
 

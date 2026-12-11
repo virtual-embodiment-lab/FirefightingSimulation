@@ -532,3 +532,32 @@ with no piece of smoke or flame missing.
 
 A Unity Android build kills the adb server when it quits, which cuts any
 headset run's logcat short: never build while a run is going.
+
+### Occlusion culling in Base (2026-12-11, commit c0f419ac)
+
+Same treatment as AnotherScene: 270 Walls/Floors/Ceilings renderers are
+Occluder and Occludee Static (none were), baked with the same settings (402
+KB of Umbra data). That replaces an uncommitted 11:02 bake that knew only 31
+furniture pieces. Editor: 9 views in and around the main house (spawn, front
+door, kitchen both ways, hallway, out of four windows) match pixel for pixel
+with occlusion on and off; a test cube 25 m behind the walls is culled.
+
+Headset (questperf package built from Base, basehouse1.log and
+basefire1.log; GPU = VrApi App=). Base's kitchen fire burns from the start, so
+smoke is always "in view" and the render scale stays 1.0:
+| view | occlusion on | occlusion off (same run) |
+|---|---|---|
+| outside at the spawn | 8.8-8.9 ms | 11.7-13.3 ms |
+| inside the kitchen (house probe, view a) | 9.8-10.1 ms | 18.3 ms, 47 FPS |
+| inside, turned around (view b) | 11.5 ms | 16.8 ms, 50 FPS |
+| 2.1 m from the burning kitchen stove | 13.2-13.9 ms, 63-65 FPS | 24.2-25.2 ms, 37 FPS |
+
+Each switch to "off" logged all VFX Graph effects kept out of culling (27-38
+of 27-38). The fire screenshot pairs show the same smoke and flames.
+
+Frame pacing, not occlusion: every Base step misses about 5 refreshes a
+second (19 of ~260 frames, longest 28 ms = two refreshes), whatever the GPU
+time (8.9-13.9 ms). The GPU sits at its lowest clock (456 MHz) and is 74-78 %
+busy. AnotherScene's house run missed none in the same steps. The CPU main
+thread is 10-12 ms in Base against 8-9 ms in AnotherScene. This is the next
+thing to find: it would explain "buttery smooth, then jittering" in Base.

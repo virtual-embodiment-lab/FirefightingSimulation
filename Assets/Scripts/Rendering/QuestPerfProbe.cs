@@ -24,6 +24,8 @@ using UnityEngine.XR;
 ///     the headset can rest on a table (with its proximity sensor off or covered)
 ///   ... -e perf house
 ///     the same with no fire, inside the house next to the stove (HouseSteps)
+///   ... -e perf fire
+///     the probe's fire, with occlusion culling on and off (FireSteps)
 /// GPU and render thread times need Frame Timing Stats in Player Settings;
 /// the GPU time Unity reports reads 0 on Quest, so use VrApi's App= in logcat.
 /// </summary>
@@ -143,6 +145,26 @@ public sealed class QuestPerfProbe : MonoBehaviour
     // Earlier runs (2026-11-19 and 2026-12-10, in APK_OPTIMIZATION_NOTES.md)
     // measured what each fire effect and render setting costs; these steps
     // check the Quest settings in QuestPerformanceSettings against the old ones.
+    // "-e perf fire": the probe's view and fire, checking that the baked
+    // occlusion culling leaves the smoke and flames alone. Screenshot pairs
+    // (fire-view-a/b against fire-no-occlusion-a/b) sit next to each other, as
+    // the smoke keeps changing.
+    static readonly Step[] FireSteps =
+    {
+        new Step { label = "baseline", apply = p => null },
+        new Step { label = "no-occlusion", apply = p => p.WithoutOcclusionCulling() },
+        new Step { label = "baseline", apply = p => null },
+        new Step { label = LightFireLabel, apply = p => p.LightFire() },
+        new Step { label = "fire-baseline", apply = p => null },
+        new Step { label = "fire-view-a", apply = p => null },
+        new Step { label = "fire-no-occlusion-a", apply = p => p.WithoutOcclusionCulling() },
+        new Step { label = "fire-baseline", apply = p => null },
+        new Step { label = "fire-no-occlusion-b", apply = p => p.WithoutOcclusionCulling() },
+        new Step { label = "fire-view-b", apply = p => null },
+        new Step { label = "fire-no-occlusion", apply = p => p.WithoutOcclusionCulling() },
+        new Step { label = "fire-baseline", apply = p => null },
+    };
+
     static readonly Step[] Steps =
     {
         new Step { label = "baseline", apply = p => null },
@@ -338,6 +360,18 @@ public sealed class QuestPerfProbe : MonoBehaviour
         Camera camera = Camera.main;
         if (camera == null)
             return null;
+        int effects = 0, safe = 0;
+        foreach (VisualEffect effect in FindObjectsByType<VisualEffect>(FindObjectsSortMode.None))
+        {
+            Renderer renderer = effect.GetComponent<Renderer>();
+            if (renderer == null)
+                continue;
+            effects++;
+            if (!renderer.allowOcclusionWhenDynamic)
+                safe++;
+        }
+        Debug.Log("[QuestPerf] VFX Graph effects kept out of occlusion culling: " + safe + " of " + effects);
+
         bool before = camera.useOcclusionCulling;
         camera.useOcclusionCulling = false;
         return () => camera.useOcclusionCulling = before;
@@ -524,8 +558,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
             return;
 
         var probe = host.AddComponent<QuestPerfProbe>();
-        probe.probe = mode == "probe" || mode == "house";
-        probe.steps = mode == "house" ? HouseSteps : Steps;
+        probe.probe = mode == "probe" || mode == "house" || mode == "fire";
+        probe.steps = mode == "house" ? HouseSteps : mode == "fire" ? FireSteps : Steps;
         probe.oldSettings = mode == "old";
         Debug.Log("[QuestPerf] started, mode=" + mode + ", frame timing stats " + (FrameTimingManager.IsFeatureEnabled() ? "on" : "off"));
     }

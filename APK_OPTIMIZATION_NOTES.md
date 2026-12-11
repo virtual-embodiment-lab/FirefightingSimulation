@@ -352,6 +352,28 @@ foveation 0.5, post-processing on (scene volume: Neutral tonemapping, bloom
   automatic dynamic resolution (6.3+), on-tile post-processing (6.3+), Meta
   compositor sharpening.
 
+### Base scene: render scale 1.2 only when it fits (2026-12-11)
+
+The user's build of `Base` (build list on their working tree) was choppy after
+the fire was out: render scale 1.2 there cost 15-19 ms (50-56 FPS) where it
+fits in AnotherScene. QuestPerformanceSettings now reads the headset's GPU
+frame time (`XRStats` `perfmetrics.appgputime`, XR_META_performance_metrics,
+in seconds; matches VrApi App=), uses 1.2 only when the 1 s average at 1.0
+times the cost of 1.2 measured in this scene (first guess 1.1) is under 90% of
+the frame, leaves it above 92%, and waits 20 s (doubling, up to 160 s) before
+trying again. Logged as `[QuestPerformanceSettings] eye buffers ...`.
+
+Same APK of Base, fire put out, user walking the house (`-e perf old` launches
+with the settings from before session 3):
+| settings | mean FPS | seconds at 71+ | under 60 | GPU mean |
+|---|---|---|---|---|
+| before session 3 | 62.6 | 28% | 40% | 14.1 ms |
+| session 3 + this | 65.0 | 34% | 23% | 13.2 ms |
+
+So Base's house is over budget at render scale 1.0 either way (GPU 10-17 ms
+depending on the view); the Dec 8 build that felt smooth was AnotherScene.
+Lamp shadows are already off on Quest (Additional Light Shadows off).
+
 ## Next steps
 
 At the stove the frame is ~26 FPS after session 3 (GPU ~31 ms, CPU ~22 ms).

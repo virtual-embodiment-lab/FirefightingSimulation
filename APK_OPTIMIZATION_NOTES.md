@@ -481,9 +481,16 @@ The committed scenes pointed at occlusion data that does not exist
 Headset (`-e perf house`, house5.log; GPU = VrApi App=, no fire):
 | view | occlusion on | occlusion off (same run) | before the bake (house1) |
 |---|---|---|---|
-| outside at the spawn | 10.2 ms | 12.5 ms | 12.2 ms |
-| inside, facing the stove | 9.4-9.9 ms | 12.3 ms | 11.8-12.3 ms |
-| inside, turned around | 6.7-6.9 ms | 10.3 ms | 9.3-11.1 ms |
+| outside at the spawn | 10.2 ms (1.2) | 12.5 ms (1.2) | 12.2 ms (1.2) |
+| inside, facing the stove | 9.4 ms (1.0), 9.9 ms (1.2) | 12.3 ms (1.2, then 1.0) | 11.8-12.3 ms (1.0) |
+| inside, turned around | 6.7-6.9 ms (1.2) | 10.3 ms (1.2) | 9.3-11.1 ms (mostly 1.2) |
+
+The render scale in brackets: QuestPerformanceSettings' adaptive sharpness
+ran during both probes and switched between 1.0 and 1.2 mid-step, so compare
+like with like; here 1.2 costs only 2-6 % more. With occlusion, it went to
+1.2 at 12:39:26 inside and stayed there for the last two minutes of the run.
+Before the bake, facing the stove, 1.2 took 13.2-13.5 ms and it fell back to
+1.0 within 2 s each time. So the bake buys the sharper picture inside, too.
 
 With occlusion on, what is left of the scenery is small: hiding the skyline
 (Silhouettes) saves 0.5 ms facing the stove and nothing turned around;

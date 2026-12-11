@@ -510,3 +510,25 @@ the head.
 Base has the same problem: none of its 270 Walls/Floors/Ceilings renderers is
 an occluder, and its 11:02 bake (11.6 KB, uncommitted) only knows about 31
 furniture pieces.
+
+#### With the fire (`-e perf fire`, fire1.log, commit 7504a806)
+
+Same run, 2.2 m from the burning stove, occlusion culling switched off between
+baselines (render scale 1.0 throughout: smoke in view):
+| | occlusion on | occlusion off |
+|---|---|---|
+| pair a | 24.9 ms, 32 FPS | 31.1 ms, 26 FPS |
+| pair b | 26.4-27.3 ms, 29-31 FPS | 33.3 ms, 26 FPS |
+| later, more smoke | 30.5 ms, 27 FPS | 38.4 ms, 24 FPS |
+
+The fire makes occlusion worth 6-8 ms rather than the 2.6 ms without it. My
+guess, not checked: the fire's lights make every scenery object it lights
+more expensive, so culling those objects saves more. Each switch to "off"
+logged "VFX Graph effects kept out of occlusion culling: 85 of 85" (93 of
+94 once: an effect born within the guard's 0.5 s scan), so the guard works on
+the headset. The screenshot pairs a few seconds apart (fire-view-a/b,
+fire-no-occlusion-a/b) show the same soft billowy smoke, flames and red glow,
+with no piece of smoke or flame missing.
+
+A Unity Android build kills the adb server when it quits, which cuts any
+headset run's logcat short: never build while a run is going.

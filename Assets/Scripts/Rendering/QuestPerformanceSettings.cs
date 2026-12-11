@@ -32,6 +32,17 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     /// <summary>False keeps Foveation Level throughout, for comparing on the headset.</summary>
     public static bool SmokeFoveation = true;
 
+    [Header("Eye Resolution")]
+    [Tooltip("Size of the eye buffers while no smoke or flames are in view, as a share of the headset's default (1680x1760 per eye on Quest 3). 1.2 is close to the Quest 3 display's own 2064x2208, for sharper text and edges, and costs about 1.2 ms a frame. 0 leaves the render pipeline asset's Render Scale.")]
+    [SerializeField, Range(0f, 2f)] private float sharpRenderScale = 1.2f;
+    [Tooltip("Size of the eye buffers while smoke or flames are in view, where 1.2 would cost 6-9 ms a frame. 0 leaves the render pipeline asset's Render Scale.")]
+    [SerializeField, Range(0f, 2f)] private float smokeRenderScale = 1f;
+    [Tooltip("Seconds without smoke or flames in view before the eye buffers grow again. Each switch drops about one frame, so it should not follow every turn of the head.")]
+    [SerializeField, Min(0f)] private float sharpDelaySeconds = 10f;
+
+    /// <summary>False keeps the render pipeline asset's Render Scale throughout, for comparing on the headset.</summary>
+    public static bool SharpWithoutSmoke = true;
+
     [Header("OAVA Fire VFX")]
     [Tooltip("Switches the fire to the budget below. Off on the copy installed automatically.")]
     [SerializeField] private bool applyFireBudget = true;
@@ -74,6 +85,9 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     private readonly List<XRDisplaySubsystem> displays = new();
     private float appliedFoveation = -1f;
     private float lastSmokeTime = float.NegativeInfinity;
+    private UniversalRenderPipelineAsset scaledAsset;
+    private float authoredRenderScale;
+    private float appliedRenderScale = -1f;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void InstallIfMissing()
@@ -119,6 +133,42 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         // The XR display can come up a few frames after the scene loads.
         if (level != appliedFoveation && TryApplyFoveation(level))
             appliedFoveation = level;
+
+        bool smokeRecently = Time.unscaledTime - lastSmokeTime <= sharpDelaySeconds;
+        ApplyRenderScale(SharpWithoutSmoke ? (smokeRecently ? smokeRenderScale : sharpRenderScale) : 0f);
+    }
+
+    /// <summary>
+    /// Sets the eye buffer size through the render pipeline asset: URP passes
+    /// its Render Scale to the XR display every frame, so the display's own
+    /// scale cannot be set directly. 0 puts back the asset's own value.
+    /// </summary>
+    private void ApplyRenderScale(float scale)
+    {
+        UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+        if (asset == null)
+            return;
+
+        if (asset != scaledAsset)
+        {
+            scaledAsset = asset;
+            authoredRenderScale = asset.renderScale;
+            appliedRenderScale = -1f;
+        }
+
+        float target = scale > 0f ? scale : authoredRenderScale;
+        if (target == appliedRenderScale)
+            return;
+
+        asset.renderScale = target;
+        appliedRenderScale = target;
+    }
+
+    private void OnDestroy()
+    {
+        // The asset outlives the scene: give the next one its own value back.
+        if (scaledAsset != null)
+            scaledAsset.renderScale = authoredRenderScale;
     }
 
     private void ApplyFireBudget()

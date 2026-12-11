@@ -57,6 +57,8 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     [SerializeField] private string[] farSceneryRoots = { "Silhouettes" };
 
     [Header("Post Processing")]
+    [Tooltip("Renders the headset camera's post-processing only while the PlayerHeatCue vignette shows (QuestPostProcessing). Saves about 1.6 ms a frame on Quest 3; the scene's tonemapping, bloom and light vignette barely show there.")]
+    [SerializeField] private bool postProcessingOnlyForHeatCue = true;
     [Tooltip("Turns Bloom off in the scene's volumes. Without HDR almost nothing is bright enough to bloom, but its blur passes still cost several full-screen draws.")]
     [SerializeField] private bool disableBloom;
 
@@ -91,6 +93,8 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         ApplySmokeResolution();
         if (disableBloom)
             DisableBloom();
+        if (postProcessingOnlyForHeatCue && GetComponent<QuestPostProcessing>() == null)
+            gameObject.AddComponent<QuestPostProcessing>();
         BudgetThermalCameras();
         DisableEmptyAnimators();
         QuestPerfProbe.StartIfRequested(gameObject);

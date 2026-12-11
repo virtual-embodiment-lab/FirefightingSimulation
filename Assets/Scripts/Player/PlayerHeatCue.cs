@@ -47,7 +47,21 @@ public sealed class PlayerHeatCue : MonoBehaviour
     private UniversalAdditionalCameraData cameraData;
     private int addedVolumeLayerBit;
     private float currentIntensity;
+    private bool showing;
+    private static int showingCount;
     private readonly RaycastHit[] surfaceHits = new RaycastHit[64];
+
+    /// <summary>
+    /// True while a heat vignette is visible. On standalone Quest the headset
+    /// camera renders post-processing only then (QuestPostProcessing).
+    /// </summary>
+    public static bool IsShowing => showingCount > 0;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetShowing()
+    {
+        showingCount = 0;
+    }
 
     /// <summary>
     /// Resolves the assigned local headset and creates a private URP volume once
@@ -70,7 +84,7 @@ public sealed class PlayerHeatCue : MonoBehaviour
         if (vignette == null && !TryCreateVolume())
             return;
 
-        if (cameraData != null && !cameraData.renderPostProcessing && !warnedAboutPostProcessing)
+        if (cameraData != null && !cameraData.renderPostProcessing && !QuestPostProcessing.Active && !warnedAboutPostProcessing)
         {
             Debug.LogWarning("PlayerHeatCue needs post processing enabled on the local headset camera.", this);
             warnedAboutPostProcessing = true;
@@ -295,6 +309,13 @@ public sealed class PlayerHeatCue : MonoBehaviour
     {
         if (vignette != null)
             vignette.intensity.value = Mathf.Clamp01(intensity);
+
+        bool nowShowing = vignette != null && intensity > 0f;
+        if (nowShowing != showing)
+        {
+            showing = nowShowing;
+            showingCount += showing ? 1 : -1;
+        }
     }
 
     /// <summary>Removes the private volume and restores the camera's volume layer mask.</summary>

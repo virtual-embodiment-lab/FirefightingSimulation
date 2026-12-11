@@ -13,6 +13,9 @@ using UnityEngine.XR;
 /// intent extra, so normal runs never pay for it:
 ///   adb shell am start -n &lt;package&gt;/&lt;activity&gt; -e perf log
 ///     every 2 s: FPS and the CPU main thread, CPU render thread and GPU time
+///   ... -e perf old
+///     the same, with the Quest render settings from before 2026-12-11, to
+///     compare a walk through a scene with the old and the new settings
 ///   ... -e perf probe
 ///     also turns likely costs off one at a time, with the untouched scene
 ///     measured between each, and logs what each one saves. The view is held
@@ -40,6 +43,7 @@ public sealed class QuestPerfProbe : MonoBehaviour
     readonly FrameTiming[] timings = new FrameTiming[1];
     readonly List<XRDisplaySubsystem> displays = new List<XRDisplaySubsystem>();
     bool probe;
+    bool oldSettings;
     Window log;
     Window step;
     int stepIndex = -1;
@@ -457,6 +461,7 @@ public sealed class QuestPerfProbe : MonoBehaviour
 
         var probe = host.AddComponent<QuestPerfProbe>();
         probe.probe = mode == "probe";
+        probe.oldSettings = mode == "old";
         Debug.Log("[QuestPerf] started, mode=" + mode + ", frame timing stats " + (FrameTimingManager.IsFeatureEnabled() ? "on" : "off"));
     }
 
@@ -489,6 +494,16 @@ public sealed class QuestPerfProbe : MonoBehaviour
     bool spawnFound;
     Vector3 spawnEye;
     bool reported;
+
+    void Start()
+    {
+        // After QuestPerformanceSettings has added its own components.
+        if (oldSettings)
+        {
+            WithOldQuestSettings();
+            Debug.Log("[QuestPerf] old Quest settings for the whole run");
+        }
+    }
 
     void Update()
     {

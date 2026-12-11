@@ -457,3 +457,49 @@ The outside scenery (2.19M triangles: Silhouettes 1.34M in 252 renderers of 3
 meshes, Neighborhood 0.72M in 465, Buildings 0.13M in 28) is drawn behind the
 walls: AnotherScene has no baked occlusion culling and only 7 of 88 wall
 renderers are Occluder Static; the scenery is not Occludee Static.
+
+Correction: the probe's "inside" view is in a Neighborhood house
+(`Neighborhood/OtherSideOfStreet/House`, the burnable stove nearest the spawn),
+not the HouseGenerator house. Hiding Neighborhood also hid the walls around
+the camera, so 8.5 / 3.5 ms overstate what the scenery alone costs.
+
+### Occlusion culling in AnotherScene (2026-12-11)
+
+The committed scenes pointed at occlusion data that does not exist
+(guid b80c054e...), so nothing was ever occlusion-culled. Changes:
+- Walls, Floors and Ceilings of every generated house (HouseGenerator and
+  Neighborhood, 261 renderers; 21 were already set) are Occluder Static and
+  Occludee Static. Windows (glass) and doors stay off, so they never block.
+- Baked with smallest occluder 1 m, smallest hole 0.25 m, backface 100, no
+  Occlusion Area (the whole scene gets view cells): 407 KB of Umbra data in
+  `Assets/Scenes/Scenarios/AnotherScene/OcclusionCullingData.asset`.
+- `OcclusionSafeEffects` (new, every scene) turns occlusion culling off for
+  VFX Graph renderers: their bounds are set by hand in each graph, so smoke
+  that drifted through a doorway could be culled with its bounds behind a
+  wall. Particle systems still cull normally.
+
+Headset (`-e perf house`, house5.log; GPU = VrApi App=, no fire):
+| view | occlusion on | occlusion off (same run) | before the bake (house1) |
+|---|---|---|---|
+| outside at the spawn | 10.2 ms | 12.5 ms | 12.2 ms |
+| inside, facing the stove | 9.4-9.9 ms | 12.3 ms | 11.8-12.3 ms |
+| inside, turned around | 6.7-6.9 ms | 10.3 ms | 9.3-11.1 ms |
+
+With occlusion on, what is left of the scenery is small: hiding the skyline
+(Silhouettes) saves 0.5 ms facing the stove and nothing turned around;
+hiding Buildings saves nothing. MSAA 2x saves 0.4-1.1 ms, so it is not needed.
+Headset screenshots with occlusion on and off look the same, outside and
+inside. In the Editor, renders of 7 views (spawn, the neighborhood kitchen
+both ways and out of its window, the main house's hallway and kitchen) match
+pixel for pixel with occlusion on and off. A test cube drawn on top of
+everything, placed 25 m away behind the walls, is culled; one in plain view
+is not.
+
+The first frame that draws scenery never seen before can hitch (the 247 ms
+frame when occlusion was first turned off outside): shader pipelines are
+built on first draw. That was already true of anything first seen by turning
+the head.
+
+Base has the same problem: none of its 270 Walls/Floors/Ceilings renderers is
+an occluder, and its 11:02 bake (11.6 KB, uncommitted) only knows about 31
+furniture pieces.

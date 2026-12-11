@@ -439,3 +439,21 @@ At the stove the frame is ~26 FPS after session 3 (GPU ~31 ms, CPU ~22 ms).
   bathroom in S1 11.18).
 - `Mobile_Renderer`'s post data can be auto-filled in the editor while the file
   says null; builds use what is loaded in the editor.
+
+### What the house costs (2026-12-11, `-e perf house`, AnotherScene, commit 3bc04c89)
+
+View inside, about 2 m from the kitchen stove, no fire; GPU = VrApi App=.
+| change | facing the stove | turned around (rest of the house) |
+|---|---|---|
+| baseline | 11.8-12.3 ms | 9.3-11.1 ms |
+| outside scenery hidden (Silhouettes, Neighborhood, Buildings) | **8.5 ms** | **3.5 ms** |
+| MSAA 2x | 10.4 ms | 9.9 ms |
+| sun shadows off | 10.8 ms | ~10.2 (no change) |
+| render scale 0.9 | 11.0 ms | |
+| foveation 1.0 | 11.4 ms | |
+| lamps per object 2 (before 2026-12-10) or 0 | no change | no change |
+
+The outside scenery (2.19M triangles: Silhouettes 1.34M in 252 renderers of 3
+meshes, Neighborhood 0.72M in 465, Buildings 0.13M in 28) is drawn behind the
+walls: AnotherScene has no baked occlusion culling and only 7 of 88 wall
+renderers are Occluder Static; the scenery is not Occludee Static.

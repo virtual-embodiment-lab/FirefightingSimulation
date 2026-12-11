@@ -33,12 +33,19 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     public static bool SmokeFoveation = true;
 
     [Header("Eye Resolution")]
-    [Tooltip("Size of the eye buffers while no smoke or flames are in view, as a share of the headset's default (1680x1760 per eye on Quest 3). 1.2 is close to the Quest 3 display's own 2064x2208, for sharper text and edges, and costs about 1.2 ms a frame. 0 leaves the render pipeline asset's Render Scale.")]
+    [Tooltip("Size of the eye buffers while the GPU has room for it and no smoke or flames are in view, as a share of the headset's default (1680x1760 per eye on Quest 3). 1.2 is close to the Quest 3 display's own 2064x2208, for sharper text and edges. 0 leaves the render pipeline asset's Render Scale.")]
     [SerializeField, Range(0f, 2f)] private float sharpRenderScale = 1.2f;
-    [Tooltip("Size of the eye buffers while smoke or flames are in view, where 1.2 would cost 6-9 ms a frame. 0 leaves the render pipeline asset's Render Scale.")]
+    [Tooltip("Size of the eye buffers otherwise: with smoke or flames in view, where 1.2 would cost 6-9 ms a frame, or when the GPU is busy. 0 leaves the render pipeline asset's Render Scale.")]
     [SerializeField, Range(0f, 2f)] private float smokeRenderScale = 1f;
-    [Tooltip("Seconds without smoke or flames in view before the eye buffers grow again. Each switch drops about one frame, so it should not follow every turn of the head.")]
+    [Tooltip("Seconds without smoke or flames in view before the eye buffers may grow again. Each switch drops about one frame, so it should not follow every turn of the head.")]
     [SerializeField, Min(0f)] private float sharpDelaySeconds = 10f;
+    [Tooltip("The sharp size is tried only when the GPU frame time it would take stays under this share of the frame (13.9 ms at 72 Hz): the time at the normal size times what the sharp size cost the last time it was tried in this scene.")]
+    [SerializeField, Range(0.3f, 1f)] private float sharpEnterGpuShare = 0.9f;
+    [Tooltip("At the sharp size, a GPU frame time above this share of the frame goes back to the normal size and waits Sharp Retry Seconds (doubled after each failed try) before trying again.")]
+    [SerializeField, Range(0.5f, 1f)] private float sharpLeaveGpuShare = 0.92f;
+    [SerializeField, Min(1f)] private float sharpRetrySeconds = 20f;
+    [Tooltip("How much more GPU time the sharp size is assumed to take before it is first measured in a scene: 1.1 at the AnotherScene spawn, more where pixels cost more.")]
+    [SerializeField, Range(1f, 2f)] private float sharpCostGuess = 1.1f;
 
     /// <summary>False keeps the render pipeline asset's Render Scale throughout, for comparing on the headset.</summary>
     public static bool SharpWithoutSmoke = true;
@@ -88,6 +95,19 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     private UniversalRenderPipelineAsset scaledAsset;
     private float authoredRenderScale;
     private float appliedRenderScale = -1f;
+    // GPU frame time, from the headset's own counters (XR_META_performance_metrics).
+    private const string GpuTimeStat = "perfmetrics.appgputime";
+    private const float GpuSampleSeconds = 1f;
+    private float gpuSum;
+    private int gpuSamples;
+    private float gpuWindowStart;
+    private float gpuMilliseconds = -1f;
+    private bool sharp;
+    private float sharpAllowedAt;
+    private float sharpRetry;
+    private float sharpCost = -1f;
+    private float gpuBeforeSharp = -1f;
+    private bool reportedGpuCounter;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void InstallIfMissing()
@@ -134,8 +154,122 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         if (level != appliedFoveation && TryApplyFoveation(level))
             appliedFoveation = level;
 
-        bool smokeRecently = Time.unscaledTime - lastSmokeTime <= sharpDelaySeconds;
-        ApplyRenderScale(SharpWithoutSmoke ? (smokeRecently ? smokeRenderScale : sharpRenderScale) : 0f);
+        if (SharpWithoutSmoke)
+            UpdateSharpness();
+        else
+            sharp = false;
+        ApplyRenderScale(SharpWithoutSmoke ? (sharp ? sharpRenderScale : smokeRenderScale) : 0f);
+    }
+
+    /// <summary>
+    /// Decides between the sharp and the normal eye buffer size. Sharp only
+    /// with no smoke in view for a while and a GPU that measurably has room:
+    /// the same view can cost 12 ms in one scene and 15 ms in another.
+    /// </summary>
+    private void UpdateSharpness()
+    {
+        float now = Time.unscaledTime;
+        bool sampled = SampleGpuTime(now);
+        bool smokeRecently = now - lastSmokeTime <= sharpDelaySeconds;
+        float frameMilliseconds = 1000f / RefreshRate();
+        if (sharpCost < 0f)
+            sharpCost = sharpCostGuess;
+        if (sharpRetry <= 0f)
+            sharpRetry = sharpRetrySeconds;
+
+        if (sharp)
+        {
+            if (smokeRecently)
+            {
+                SetSharp(false, "smoke or flames in view");
+                return;
+            }
+
+            if (!sampled)
+                return;
+
+            // The first second at the sharp size shows what it costs here.
+            if (gpuBeforeSharp > 0f)
+            {
+                sharpCost = Mathf.Clamp(gpuMilliseconds / gpuBeforeSharp, 1f, 2f);
+                gpuBeforeSharp = -1f;
+            }
+
+            if (gpuMilliseconds > sharpLeaveGpuShare * frameMilliseconds)
+            {
+                SetSharp(false, "GPU " + gpuMilliseconds.ToString("F1") + " ms, sharp costs x" + sharpCost.ToString("F2"));
+                sharpAllowedAt = now + sharpRetry;
+                sharpRetry = Mathf.Min(sharpRetry * 2f, 8f * sharpRetrySeconds);
+            }
+            return;
+        }
+
+        if (smokeRecently || now < sharpAllowedAt || !sampled)
+            return;
+
+        if (gpuMilliseconds * sharpCost < sharpEnterGpuShare * frameMilliseconds)
+        {
+            gpuBeforeSharp = gpuMilliseconds;
+            SetSharp(true, "GPU " + gpuMilliseconds.ToString("F1") + " ms, sharp costs x" + sharpCost.ToString("F2"));
+        }
+    }
+
+    private void SetSharp(bool value, string reason)
+    {
+        if (sharp == value)
+            return;
+
+        sharp = value;
+        // Starts a new GPU sample, so the next one is all at the new size.
+        gpuSum = 0f;
+        gpuSamples = 0;
+        gpuWindowStart = Time.unscaledTime;
+        Debug.Log("[QuestPerformanceSettings] eye buffers " + (value ? "sharp" : "normal") + " (" + reason + ")");
+    }
+
+    /// <summary>
+    /// Averages the headset's GPU frame time over about a second. True when a
+    /// new average is ready. Without the counter, the size stays normal.
+    /// </summary>
+    private bool SampleGpuTime(float now)
+    {
+        SubsystemManager.GetSubsystems(displays);
+        foreach (XRDisplaySubsystem display in displays)
+        {
+            if (!display.running || !UnityEngine.XR.Provider.XRStats.TryGetStat(display, GpuTimeStat, out float value) || value <= 0f)
+                continue;
+
+            if (!reportedGpuCounter)
+            {
+                Debug.Log("[QuestPerformanceSettings] GPU frame time counter found, first value " + value);
+                reportedGpuCounter = true;
+            }
+
+            // Seconds; a value of 1 or more can only be milliseconds.
+            gpuSum += value < 1f ? value * 1000f : value;
+            gpuSamples++;
+            break;
+        }
+
+        if (now - gpuWindowStart < GpuSampleSeconds)
+            return false;
+
+        gpuMilliseconds = gpuSamples > 0 ? gpuSum / gpuSamples : -1f;
+        gpuSum = 0f;
+        gpuSamples = 0;
+        gpuWindowStart = now;
+        return gpuMilliseconds >= 0f;
+    }
+
+    private float RefreshRate()
+    {
+        foreach (XRDisplaySubsystem display in displays)
+        {
+            if (display.running && display.TryGetDisplayRefreshRate(out float rate) && rate > 0f)
+                return rate;
+        }
+
+        return 72f;
     }
 
     /// <summary>

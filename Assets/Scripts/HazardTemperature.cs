@@ -200,8 +200,19 @@ public sealed class HazardTemperature : MonoBehaviour
 
     public Vector3 GetRadiationOrigin()
     {
+        return GetRadiationOrigin(false, default);
+    }
+
+    /// <summary>
+    /// Where this surface radiates from if radiant heat reached it at
+    /// <paramref name="pendingExposurePoint"/> in an update not yet applied.
+    /// </summary>
+    public Vector3 GetRadiationOrigin(bool hasPendingExposure, Vector3 pendingExposurePoint)
+    {
         if (directHeatSource && flammableObject != null)
             return flammableObject.GetFireOrigin();
+        if (hasPendingExposure)
+            return pendingExposurePoint;
         if (hasRadiantHeatOrigin)
             return radiantHeatOrigin;
         return GetThermalCenter();
@@ -212,6 +223,20 @@ public sealed class HazardTemperature : MonoBehaviour
         RefreshThermalBoundsIfMoved();
         return hasThermalBounds ? thermalBounds.ClosestPoint(worldPoint) : transform.position;
     }
+
+    /// <summary>
+    /// The bounds heat is measured against, as <see cref="GetClosestThermalPoint"/>
+    /// uses them. False when there are none: then the position stands in.
+    /// </summary>
+    public bool TryGetThermalBounds(out Bounds bounds)
+    {
+        RefreshThermalBoundsIfMoved();
+        bounds = thermalBounds;
+        return hasThermalBounds;
+    }
+
+    /// <summary>The radiant heat this surface was last given, before it warms toward it.</summary>
+    public float RadiantTarget => radiantTarget;
 
     public void SetRadiantTarget(float normalizedHeat)
     {

@@ -26,6 +26,13 @@ using UnityEngine.XR;
 ///     the same with no fire, inside the house next to the stove (HouseSteps)
 ///   ... -e perf fire
 ///     the probe's fire, with occlusion culling on and off (FireSteps)
+///   ... -e perf walk
+///     nothing scripted: someone walks the scene, usually unplugged, which
+///     ends logcat. Every second also goes to a file on the headset: FPS,
+///     missed frames, longest frame, CPU main thread, GPU time (the XR
+///     runtime's counter, as VrApi's App=), how much of the second smoke or
+///     flames were drawn, where the head was, and the render settings. Get it
+///     with adb pull /sdcard/Android/data/&lt;package&gt;/files/ once plugged in
 /// GPU and render thread times need Frame Timing Stats in Player Settings;
 /// the GPU time Unity reports reads 0 on Quest, so use VrApi's App= in logcat.
 /// </summary>
@@ -58,6 +65,17 @@ public sealed class QuestPerfProbe : MonoBehaviour
     float switchScale;
     float switchBase;
     float nextSwitch;
+
+    // "-e perf walk": one line a second to a file.
+    const float WalkLogSeconds = 1f;
+    const string GpuTimeStat = "perfmetrics.appgputime";
+    bool walk;
+    System.IO.StreamWriter walkFile;
+    Window walkWindow;
+    double walkGpu;
+    int walkGpuSamples;
+    int walkSmokeFrames;
+    float walkStart;
 
     struct Window
     {
@@ -561,6 +579,7 @@ public sealed class QuestPerfProbe : MonoBehaviour
         probe.probe = mode == "probe" || mode == "house" || mode == "fire";
         probe.steps = mode == "house" ? HouseSteps : mode == "fire" ? FireSteps : Steps;
         probe.oldSettings = mode == "old";
+        probe.walk = mode == "walk";
         Debug.Log("[QuestPerf] started, mode=" + mode + ", frame timing stats " + (FrameTimingManager.IsFeatureEnabled() ? "on" : "off"));
     }
 
@@ -602,6 +621,94 @@ public sealed class QuestPerfProbe : MonoBehaviour
             WithOldQuestSettings();
             Debug.Log("[QuestPerf] old Quest settings for the whole run");
         }
+        if (walk)
+            OpenWalkFile();
+    }
+
+    void OpenWalkFile()
+    {
+        try
+        {
+            string path = System.IO.Path.Combine(Application.persistentDataPath,
+                "questperf-walk-" + System.DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+            walkFile = new System.IO.StreamWriter(path) { AutoFlush = true };
+            walkFile.WriteLine("time,seconds,fps,missed,frames,longest_ms,cpu_main_ms,gpu_ms,smoke_share,x,y,z,yaw,render_scale,foveation");
+            walkStart = Time.realtimeSinceStartup;
+            Debug.Log("[QuestPerf] walk log: " + path);
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("[QuestPerf] could not open the walk log: " + e.Message);
+            walk = false;
+        }
+    }
+
+    /// <summary>Adds this frame to the walk log, and writes a line once a second.</summary>
+    void RecordWalk(float delta)
+    {
+        walkWindow.Add(delta, timings[0]);
+        if (LowResSmokeFeature.HasSmoke)
+            walkSmokeFrames++;
+
+        float foveation = -1f;
+        SubsystemManager.GetSubsystems(displays);
+        foreach (XRDisplaySubsystem display in displays)
+        {
+            if (!display.running)
+                continue;
+            foveation = display.foveatedRenderingLevel;
+            // Seconds or milliseconds depending on the runtime, as in QuestPerformanceSettings.
+            if (UnityEngine.XR.Provider.XRStats.TryGetStat(display, GpuTimeStat, out float gpu) && gpu > 0f)
+            {
+                walkGpu += gpu < 1f ? gpu * 1000f : gpu;
+                walkGpuSamples++;
+            }
+            break;
+        }
+
+        if (walkWindow.seconds < WalkLogSeconds || walkFile == null)
+            return;
+
+        Camera camera = Camera.main;
+        Vector3 head = camera != null ? camera.transform.position : Vector3.zero;
+        float yaw = camera != null ? camera.transform.eulerAngles.y : 0f;
+        UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
+        var c = System.Globalization.CultureInfo.InvariantCulture;
+        walkFile.WriteLine(string.Join(",",
+            System.DateTime.Now.ToString("HH:mm:ss"),
+            (Time.realtimeSinceStartup - walkStart).ToString("F0", c),
+            (walkWindow.frames / walkWindow.seconds).ToString("F1", c),
+            walkWindow.hitches.ToString(c),
+            walkWindow.frames.ToString(c),
+            (walkWindow.longest * 1000.0).ToString("F1", c),
+            (walkWindow.cpuMain / walkWindow.frames).ToString("F2", c),
+            walkGpuSamples > 0 ? (walkGpu / walkGpuSamples).ToString("F2", c) : "",
+            ((float)walkSmokeFrames / walkWindow.frames).ToString("F2", c),
+            head.x.ToString("F2", c), head.y.ToString("F2", c), head.z.ToString("F2", c),
+            yaw.ToString("F0", c),
+            (asset != null ? asset.renderScale : 0f).ToString("F2", c),
+            foveation.ToString("F2", c)));
+
+        walkWindow = default;
+        walkGpu = 0;
+        walkGpuSamples = 0;
+        walkSmokeFrames = 0;
+    }
+
+    // Taking the headset off pauses the app: the frame after it is long, and not a hitch.
+    void OnApplicationPause(bool paused)
+    {
+        walkFile?.WriteLine("# " + (paused ? "paused" : "resumed") + " at " + System.DateTime.Now.ToString("HH:mm:ss"));
+        walkWindow = default;
+        walkGpu = 0;
+        walkGpuSamples = 0;
+        walkSmokeFrames = 0;
+    }
+
+    void OnDestroy()
+    {
+        walkFile?.Dispose();
+        walkFile = null;
     }
 
     void Update()
@@ -616,6 +723,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
             timings[0] = default;
 
         float delta = Time.unscaledDeltaTime;
+        if (walk)
+            RecordWalk(delta);
         log.Add(delta, timings[0]);
         if (log.seconds >= LogSeconds)
         {

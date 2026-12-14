@@ -287,6 +287,10 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     [Range(0.2f, 1f)]
     public float plumeParticleSize = 1f;
 
+    [Tooltip("How fast the plume over the fire moves, as a share of its effect's own speed. Its smoke rises, churns and grows this much slower and lives that much longer, so the column keeps its height and thickness. At 1 the smoke shot out of a stove fire faster than it should (2026-12-13): it should roll up from the fire and spread under the ceiling. Costs no GPU time.")]
+    [Range(0.2f, 1f)]
+    public float plumeSpeed = 0.5f;
+
     [Tooltip("The drifting volumes leave smoke behind them that lingers where it was put, instead of churning out new smoke all the time. A volume only adds smoke where the air does not hold enough yet, so the rooms fill evenly. Needs Contain Smoke. Off, every volume churns like the plume.")]
     public bool lingeringSmoke = true;
 
@@ -1634,6 +1638,8 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         volume.smoke.smokeAlpha = Mathf.Max(0f, volume.alpha) * opacity;
         volume.smoke.smokeColorIntensity = volume.authoredColorIntensity;
         volume.smoke.RefreshSmokeAppearance();
+        if (volume.plume)
+            volume.smoke.SetFireVFXPlayRate(plumeSpeed);
     }
 
     /// <summary>

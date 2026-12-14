@@ -1157,6 +1157,21 @@ namespace Ignis
         }
 
         /// <summary>
+        /// Sets how fast every live emitter runs, 1 being the graph's own speed.
+        /// Emitters on the network clock (ApplyNetworkVfxSimulationState) are
+        /// paused and stepped by hand, so this does not change them.
+        /// </summary>
+        public void SetFireVFXPlayRate(float rate)
+        {
+            for (int i = 0; i < fires.Count; i++)
+            {
+                VisualEffect fireEffect = fires[i];
+                if (fireEffect && fireEffect.playRate != rate)
+                    fireEffect.playRate = rate;
+            }
+        }
+
+        /// <summary>
         /// Advances every fire emitter on a shared 30 Hz logical clock. VFX Graph's
         /// automatic per-render-frame clock is paused, so a dropped Quest frame no
         /// longer changes the particle path. Late clients backfill at most 3 seconds;

@@ -75,6 +75,17 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
     public static bool SkipFarScenery = true;
 
     /// <summary>
+    /// Draws both sides of every triangle into the depth-only copy, so it
+    /// holds the nearest surface whichever way a triangle faces. With only the
+    /// shaders' own culling, the copy held a wall's far face on Quest 3
+    /// (2026-12-13): smoke inside the wall, where a room's clip box fades out,
+    /// passed the depth test and showed as grey streaks on the outside of
+    /// Base's front wall. Drawn at full resolution, against the frame's own
+    /// depth, the same smoke did not show. False goes back to the shaders' culling.
+    /// </summary>
+    public static bool TwoSidedOccluders = true;
+
+    /// <summary>
     /// Keeps the smoke in 16-bit floats instead of 8 bits per channel. Dozens
     /// of faint cards add up on each pixel, and in 8 bits each one's share is
     /// rounded: the smoke then comes out about 3% lighter and a little warmer
@@ -216,6 +227,16 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
             },
         };
 
+        // The same, with both sides of each triangle (see TwoSidedOccluders).
+        static readonly RenderStateBlock TwoSidedDepthOnlyState = new RenderStateBlock(RenderStateMask.Blend | RenderStateMask.Raster)
+        {
+            blendState = new BlendState(false, false)
+            {
+                blendState0 = new RenderTargetBlendState(0),
+            },
+            rasterState = new RasterState(CullMode.Off),
+        };
+
         // Every effect on the smoke layer blends by its alpha. Into a texture
         // that starts clear this leaves the smoke's color times its opacity, and
         // its opacity: what the composite needs to lay it over the frame.
@@ -308,7 +329,8 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
             using (var builder = renderGraph.AddRasterRenderPass<PassData>("Low Res Flames", out PassData data, profilingSampler))
             {
                 data.occluders = Renderers(renderGraph, frameData, depthTags, RenderQueueRange.opaque,
-                    SortingCriteria.CommonOpaque, drawOccluders ? occluderLayers : 0, DepthOnlyState);
+                    SortingCriteria.CommonOpaque, drawOccluders ? occluderLayers : 0,
+                    TwoSidedOccluders ? TwoSidedDepthOnlyState : DepthOnlyState);
                 builder.UseRendererList(data.occluders);
                 if (drawFlames)
                 {

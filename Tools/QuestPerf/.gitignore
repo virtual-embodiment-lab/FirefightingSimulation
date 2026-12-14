@@ -1,0 +1,5 @@
+# Probe output: logcat captures, headset screenshots and their sidecar files.
+*.log
+*.log.*
+*.jpg
+*.apk

@@ -6,6 +6,67 @@ work reached `dev`, and the branch was cut again from `dev` (eb2ccca0) on
 These notes carry the state of a Claude Code session so the work can continue
 on another machine. Claude: read this whole file before continuing.
 
+## Where things stand (2026-12-14, 10:00, moving to the lab computer)
+
+The user is continuing at the lab, with a demo at 14:00 on 2026-12-14. The
+scenes tested now are `Assets/Scenes/Scenarios/Base.unity` and
+`AnotherScene.unity` (the Goal section below predates them). The headset
+test scripts are in `Tools/QuestPerf/` (README there).
+
+Measured on Quest 3 with the branch as pushed:
+- **Base:** 72 FPS in all five rooms with the house full of smoke (GPU 9-12
+  ms), and at every spot of a 360 size-up outside (walk 8: GPU 9.9-12.2 ms).
+- **AnotherScene:** it gets every change (it has the same skyline,
+  neighbor houses, truck and smoke settings as Base). 72 FPS at the spawn
+  (8.5 ms), but 58-62 FPS standing 2 m from its burning stove at
+  (-8.65, 0.5, -8.01) in thick smoke: GPU 13.3-14.9 ms, CPU main thread 12.7
+  ms (Base's kitchen: 9.5). It was 19-27 FPS at the same spot on
+  2026-12-10/11. Its generated house has more than the 64 room boxes
+  SmokeRoomClipVolumes holds ("Smoke beyond them is clipped to the nearest
+  listed room"), which Base never logs.
+
+Open, in the order they matter:
+1. Why AnotherScene's fire costs more than Base's (above). The user said
+   "not now" on 2026-12-14: ask before starting.
+2. The user has not walked walk 8 yet: a 360 size-up from the yard and
+   across the street, and crouching under the smoke in the kitchen.
+3. Starting a walk log from the headset's app library (`perf-mode.txt`) is
+   not yet seen working; over the cable it works.
+4. The user's call, not started: raise the camera's near plane from 0.01 m
+   to 0.05 m for 5x the depth precision everywhere (the far skyline's windows
+   shimmered for lack of it; baking it fixed that one case). Risk: close
+   objects such as the hands could clip.
+5. When the smoke overloads the GPU, the user prefers SpaceWarp (Unity 6.3)
+   over lowering sharpness; another session is trying the 6.3 upgrade.
+6. The status page (a claude.ai artifact, private to the user) still shows
+   the 2026-12-14 00:30 state, before walks 7 and 8.
+
+How the user wants the work done:
+- Ask before any commit, push, merge or PR, and leave the user's own
+  uncommitted changes alone.
+- Any change to how the smoke or fire looks needs before/after headset
+  screenshots and the user's OK. The tuned smoke look is approved.
+- Frame rate is about comfort: no missed frames at 72 Hz, judged by missed
+  frames and feel rather than averages.
+- The user tests with hand tracking and unplugs the cable: make headset
+  tests hands-free and log to a file.
+- The smoke rises slowly from a fire and mushrooms under the ceiling. It
+  blinds the viewer in the fire's room, thins with distance but still fills
+  the house, and the viewer gets low to see under it.
+- The user chose (2026-12-14): the neighbors' furniture hidden on Quest,
+  the truck back in the smoke's depth copy, flames at 0.35 inside.
+
+Gotchas from these sessions:
+- Normcore: fires lit before the room is joined go out; light test fires
+  after `Realtime.connected`. Opening AnotherScene additively next to Base
+  in the Editor makes Normcore reset duplicate view UUIDs on the copies:
+  close it without saving.
+- No .cs edits while the Editor is in Play mode (compiling hangs it and the
+  MCP until Stop). The Android build target changes Editor rendering (URP
+  mobile limits, e.g. 32 shadow slices).
+- A dark room stops the headset's tracking and a boundary dialog holds the
+  app. A Unity Android build restarts adb and cuts a headset run.
+
 ## Goal
 
 Standalone Quest 3 APK (not Link) of `Assets/Scenes/Scenarios/building/S1 11.18.unity`
@@ -386,6 +447,10 @@ At the stove the frame is ~26 FPS after session 3 (GPU ~31 ms, CPU ~22 ms).
 
 ## Tools and how-to
 
+- The scripts that run and read headset checks are in `Tools/QuestPerf/`
+  (since 2026-12-14; its README has the build recipe). On the home machine
+  Unity is on D:, so adb is under `D:/Unity/Hub/Editor/...`; set `ADB` for
+  the scripts where it is elsewhere.
 - adb (bundled with Unity):
   `C:/Program Files/Unity/Hub/Editor/6000.0.66f1/Editor/Data/PlaybackEngines/AndroidPlayer/SDK/platform-tools/adb.exe`
 - Test builds used package `com.VirtualEmbodimentLab.questperf`, product name

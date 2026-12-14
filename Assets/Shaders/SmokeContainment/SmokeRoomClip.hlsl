@@ -107,9 +107,24 @@ void ContainedSmokeParticle_half(
     Alpha = alpha;
 }
 
+// How thick the smoke is around the viewer's head, for the flames: set by
+// SmokeImmersionFog while the headset camera renders with its head in the
+// smoke layer, 0 otherwise. URP's Unlit shader graphs apply no fog, so without
+// this the flames shone through smoke that hid the room around them.
+float _SmokeFlameFog;
+
+// Share of a flame's light that reaches the eye through that smoke, with the
+// same falloff as the room's exponential squared fog.
+float SmokeFlameFogFade(float3 worldPosition)
+{
+    float depth = _SmokeFlameFog * distance(worldPosition, _WorldSpaceCameraPos);
+    return exp(-depth * depth);
+}
+
 // Matches the additive Flames and Embers outputs of Flame_box_wild: texture
 // times particle color and alpha, with no clamp, then the room clip around the
-// burning object, whose room arrives as Room.
+// burning object, whose room arrives as Room, and the smoke between the flame
+// and the viewer.
 void ContainedFlameParticle_float(
     UnityTexture2D MainTexture,
     float2 UV,
@@ -124,7 +139,7 @@ void ContainedFlameParticle_float(
 {
     float4 texel = SmokeFlipbookSample(MainTexture, UV, FlipbookSize, TexIndex);
     Color = ParticleColor * texel.rgb;
-    Alpha = ParticleAlpha * texel.a * SmokeRoomVisibility(Room, WorldPosition);
+    Alpha = ParticleAlpha * texel.a * SmokeRoomVisibility(Room, WorldPosition) * SmokeFlameFogFade(WorldPosition);
 }
 
 void ContainedFlameParticle_half(

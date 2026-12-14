@@ -105,6 +105,7 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
     /// <summary>The global textures the composite reads.</summary>
     public static readonly int SmokeTextureId = Shader.PropertyToID("_LowResSmokeTexture");
     public static readonly int FlamesTextureId = Shader.PropertyToID("_LowResFlamesTexture");
+    static readonly int FogParamsId = Shader.PropertyToID("unity_FogParams");
 
     /// <summary>
     /// Whether this frame's camera gets the low-resolution effects, so the
@@ -271,6 +272,9 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
             public RendererListHandle alphaFlames;
             public RendererListHandle smoke;
             public bool drawFlames;
+            public bool flameFog;
+            public Vector4 fogParams;
+            public Vector4 flameFogParams;
         }
 
         public SmokePass()
@@ -343,11 +347,27 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
                 builder.SetRenderAttachmentDepth(depth, AccessFlags.Write);
                 builder.AllowPassCulling(false);
                 data.drawFlames = drawFlames;
+                // While the viewer is in the smoke, the flames' light fades out
+                // over a longer distance than the room does, so a fire glows
+                // through the smoke (SmokeImmersionFog).
+                data.flameFog = drawFlames && SmokeImmersionFog.Applied;
+                if (data.flameFog)
+                {
+                    data.fogParams = SmokeImmersionFog.FogParams;
+                    data.flameFogParams = SmokeImmersionFog.FlameFogParams;
+                    builder.AllowGlobalStateModification(true);
+                }
                 builder.SetRenderFunc((PassData passData, RasterGraphContext context) =>
                 {
                     context.cmd.DrawRendererList(passData.occluders);
                     if (passData.drawFlames)
+                    {
+                        if (passData.flameFog)
+                            context.cmd.SetGlobalVector(FogParamsId, passData.flameFogParams);
                         context.cmd.DrawRendererList(passData.additiveFlames);
+                        if (passData.flameFog)
+                            context.cmd.SetGlobalVector(FogParamsId, passData.fogParams);
+                    }
                 });
             }
 

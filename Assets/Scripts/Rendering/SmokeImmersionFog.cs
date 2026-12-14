@@ -14,7 +14,11 @@ using UnityEngine.Rendering;
 /// While the head is in the smoke, this turns on Unity's exponential squared
 /// fog, in the smoke's color, for the viewer's camera only: walls and
 /// furniture fade into the smoke within Visibility meters, and the viewer's
-/// own hands stay faintly visible. The fog does not reach the sky, so a
+/// own hands stay faintly visible. The flames fade out over Flame Visibility
+/// instead, so a fire close by glows through the smoke. URP's Unlit shader
+/// graphs that draw the Ignis flames apply no fog, so they fade through
+/// _SmokeFlameFog in SmokeRoomClip.hlsl; flames drawn by VFX Graph's own
+/// outputs fade through the fog in LowResSmokeFeature. The fog does not reach the sky, so a
 /// triangle on the far plane covers what shows of it through the windows.
 /// How deep the head is in the smoke comes
 /// from IgnisSmokeDiffusion.ImmersionAtPoint, which follows the layer as it
@@ -35,6 +39,9 @@ public class SmokeImmersionFog : MonoBehaviour
     [Tooltip("How far the viewer sees with the head fully in the smoke: at this distance 90% of the view is smoke, and a little farther, all of it.")]
     [Min(0.2f)] public float visibility = 1.5f;
 
+    [Tooltip("The same for the light of the flames: at this distance 10% of it is left. A little longer than Visibility, so a fire close by glows through the smoke that hides the room around it, and one across the room does not.")]
+    [Min(0.2f)] public float flameVisibility = 2.5f;
+
     [Tooltip("Color the room fades into. The lingering smoke reads as about this grey on the Quest 3 (2026-12-13); near the fire it looks redder in the firelight.")]
     public Color smokeColor = new Color(0.32f, 0.32f, 0.32f, 1f);
 
@@ -47,6 +54,12 @@ public class SmokeImmersionFog : MonoBehaviour
     /// <summary>Set while the viewer's camera renders with the fog on.</summary>
     public static bool Applied { get; private set; }
 
+    /// <summary>unity_FogParams for the room while Applied, as Unity sets them for exponential squared fog.</summary>
+    public static Vector4 FogParams { get; private set; }
+
+    /// <summary>unity_FogParams for the flames while Applied.</summary>
+    public static Vector4 FlameFogParams { get; private set; }
+
     // Exponential squared fog leaves exp(-(density * distance)^2) of the scene:
     // 10% at Visibility for this density times 1 / Visibility.
     static readonly float TenPercentAtOne = Mathf.Sqrt(Mathf.Log(10f));
@@ -58,6 +71,9 @@ public class SmokeImmersionFog : MonoBehaviour
     const float SkyDistance = 10f;
     const int SkyQueue = 2501;
     static readonly int SkyColorId = Shader.PropertyToID("_SkyColor");
+
+    // Fog density for the flames, read by SmokeRoomClip.hlsl; 0 for other cameras.
+    static readonly int FlameFogId = Shader.PropertyToID("_SmokeFlameFog");
 
     Camera viewer;
     bool savedFog;
@@ -107,6 +123,10 @@ public class SmokeImmersionFog : MonoBehaviour
         RenderSettings.fogMode = FogMode.ExponentialSquared;
         RenderSettings.fogDensity = density;
         RenderSettings.fogColor = smokeColor;
+        FogParams = Params(density);
+        float flameDensity = Immersion * TenPercentAtOne / Mathf.Max(visibility, flameVisibility);
+        FlameFogParams = Params(flameDensity);
+        Shader.SetGlobalFloat(FlameFogId, flameDensity);
 
         if (skyRenderer != null)
         {
@@ -132,6 +152,7 @@ public class SmokeImmersionFog : MonoBehaviour
         RenderSettings.fogMode = savedMode;
         RenderSettings.fogDensity = savedDensity;
         RenderSettings.fogColor = savedColor;
+        Shader.SetGlobalFloat(FlameFogId, 0f);
         if (skyRenderer != null)
             skyRenderer.enabled = false;
         Applied = false;
@@ -187,5 +208,13 @@ public class SmokeImmersionFog : MonoBehaviour
         skyRenderer = null;
         skyMaterial = null;
         skyTriangle = null;
+    }
+
+    /// <summary>unity_FogParams as Unity sets them: density / sqrt(ln 2), density / ln 2, then the linear fog's range.</summary>
+    static Vector4 Params(float density)
+    {
+        float range = RenderSettings.fogEndDistance - RenderSettings.fogStartDistance;
+        float inverse = Mathf.Abs(range) > 1e-4f ? 1f / range : 0f;
+        return new Vector4(density * 1.2011224f, density * 1.4426950f, -inverse, RenderSettings.fogEndDistance * inverse);
     }
 }

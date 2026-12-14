@@ -9,7 +9,8 @@
 //
 // Flames material: _Source 1, Blend One One, Zero One. The flame texture holds
 //   the light the flames add; added to the frame first, it saturates there
-//   the way the flames did when they were drawn into the frame.
+//   the way the flames did when they were drawn into the frame. With
+//   LowResSmokeFeature.SharpenFlames, enlarged with a sharper filter.
 // Smoke material: _Source 0, Blend One OneMinusSrcAlpha. The smoke texture
 //   holds the smoke's color, already multiplied by its opacity, and its
 //   opacity, so it goes over the frame the way the smoke's own cards would.
@@ -54,6 +55,37 @@ Shader "Hidden/LowResSmoke/Composite"
             float _Source;
             float _AtFar;
             float4 _SkyColor;
+            // Set by LowResSmokeFeature: the flame texture's width, height,
+            // 1 / width, 1 / height, and whether to sharpen it.
+            float4 _LowResFlamesSize;
+            float _LowResFlamesSharpen;
+
+            // Catmull-Rom from five bilinear samples (the four corner texels
+            // of the 4x4 footprint left out): sharper than bilinear, so the
+            // flames' edges and tongues stay crisper when enlarged.
+            half4 SampleFlamesSharp(float2 uv)
+            {
+                float2 position = uv * _LowResFlamesSize.xy;
+                float2 center = floor(position - 0.5) + 0.5;
+                float2 f = position - center;
+                float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+                float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+                float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+                float2 w3 = f * f * (-0.5 + 0.5 * f);
+                float2 w12 = w1 + w2;
+                float2 uv0 = (center - 1.0) * _LowResFlamesSize.zw;
+                float2 uv3 = (center + 2.0) * _LowResFlamesSize.zw;
+                float2 uv12 = (center + w2 / w12) * _LowResFlamesSize.zw;
+
+                float4 sum = SAMPLE_TEXTURE2D_X(_LowResFlamesTexture, sampler_LinearClamp, float2(uv12.x, uv0.y)) * (w12.x * w0.y)
+                    + SAMPLE_TEXTURE2D_X(_LowResFlamesTexture, sampler_LinearClamp, float2(uv0.x, uv12.y)) * (w0.x * w12.y)
+                    + SAMPLE_TEXTURE2D_X(_LowResFlamesTexture, sampler_LinearClamp, uv12) * (w12.x * w12.y)
+                    + SAMPLE_TEXTURE2D_X(_LowResFlamesTexture, sampler_LinearClamp, float2(uv3.x, uv12.y)) * (w3.x * w12.y)
+                    + SAMPLE_TEXTURE2D_X(_LowResFlamesTexture, sampler_LinearClamp, float2(uv12.x, uv3.y)) * (w12.x * w3.y);
+                float weight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+                // It overshoots a little at sharp edges; light cannot go below zero.
+                return half4(max(sum / weight, 0.0));
+            }
 
             struct Attributes
             {
@@ -85,9 +117,14 @@ Shader "Hidden/LowResSmoke/Composite"
                 // pixel of the frame and the same place in the texture line up
                 // in framebuffer space, however either one is flipped.
                 float2 uv = input.positionCS.xy * (_ScaledScreenParams.zw - 1.0);
-                return _Source > 0.5
-                    ? SAMPLE_TEXTURE2D_X(_LowResFlamesTexture, sampler_LinearClamp, uv)
-                    : SAMPLE_TEXTURE2D_X(_LowResSmokeTexture, sampler_LinearClamp, uv);
+                if (_Source < 0.5)
+                    return SAMPLE_TEXTURE2D_X(_LowResSmokeTexture, sampler_LinearClamp, uv);
+
+                half4 flames = SAMPLE_TEXTURE2D_X(_LowResFlamesTexture, sampler_LinearClamp, uv);
+                // Most of the view has no flames: one sample is enough there.
+                if (_LowResFlamesSharpen > 0.5 && max(flames.r, max(flames.g, flames.b)) > 0.002)
+                    flames = SampleFlamesSharp(uv);
+                return flames;
             }
             ENDHLSL
         }

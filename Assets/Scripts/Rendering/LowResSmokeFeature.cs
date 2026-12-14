@@ -71,6 +71,19 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
     /// <summary>Above zero, replaces Resolution Scale.</summary>
     public static float ScaleOverride;
 
+    /// <summary>
+    /// Above the smoke's scale, draws the flames at this share of the frame's
+    /// resolution instead, sharper, against a depth-only copy of the scene of
+    /// their own. The smoke keeps its scale. Zero draws them with the smoke.
+    /// </summary>
+    public static float FlameScale;
+
+    /// <summary>
+    /// Lays the flames over the frame with a sharper (Catmull-Rom) filter
+    /// than bilinear, where there are flames; elsewhere it costs one sample.
+    /// </summary>
+    public static bool SharpenFlames;
+
     /// <summary>False draws Far Scenery into the depth-only copy too.</summary>
     public static bool SkipFarScenery = true;
 
@@ -105,6 +118,10 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
     /// <summary>The global textures the composite reads.</summary>
     public static readonly int SmokeTextureId = Shader.PropertyToID("_LowResSmokeTexture");
     public static readonly int FlamesTextureId = Shader.PropertyToID("_LowResFlamesTexture");
+    // The flame texture's size (width, height, 1 / width, 1 / height), and
+    // whether to sharpen it, for the composite.
+    static readonly int FlamesSizeId = Shader.PropertyToID("_LowResFlamesSize");
+    static readonly int FlamesSharpenId = Shader.PropertyToID("_LowResFlamesSharpen");
     static readonly int FogParamsId = Shader.PropertyToID("unity_FogParams");
 
     /// <summary>
@@ -173,6 +190,7 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
         smokePass.occluderLayers = renderingData.cameraData.camera.cullingMask & ~smokeLayer.value & ~flameLayer.value
             & (SkipFarScenery ? ~farSceneryLayer.value : ~0);
         smokePass.scale = Mathf.Clamp(ScaleOverride > 0f ? ScaleOverride : resolutionScale, 0.1f, 1f);
+        smokePass.flameScale = FlameScale > smokePass.scale ? Mathf.Min(FlameScale, 1f) : smokePass.scale;
         smokePass.drawOccluders = !DebugSkipOccluders;
         renderer.EnqueuePass(smokePass);
     }
@@ -215,6 +233,7 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
         public LayerMask flameLayer;
         public int occluderLayers;
         public float scale;
+        public float flameScale;
         public bool drawOccluders = true;
         public bool drawFlames;
 
@@ -268,6 +287,7 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
         sealed class PassData
         {
             public RendererListHandle occluders;
+            public bool drawOccluders;
             public RendererListHandle additiveFlames;
             public RendererListHandle alphaFlames;
             public RendererListHandle smoke;
@@ -319,6 +339,9 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
             // it did in the frame, so the smoke over it dims the same amount.
             // In floats, flames stacked far past white would shine through.
             TextureHandle flames = TextureHandle.nullHandle;
+            // Flames sharper than the smoke need a depth-only scene of their own size.
+            bool ownFlameScale = drawFlames && flameScale > scale + 0.001f;
+            TextureHandle flameDepth = depth;
             if (drawFlames)
             {
                 var flameDesc = colorDesc;
@@ -326,7 +349,20 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
                 flameDesc.format = QualitySettings.activeColorSpace == ColorSpace.Linear
                     ? GraphicsFormat.R8G8B8A8_SRGB
                     : GraphicsFormat.R8G8B8A8_UNorm;
+                if (ownFlameScale)
+                {
+                    flameDesc.width = Mathf.Max(1, Mathf.RoundToInt(target.width * flameScale));
+                    flameDesc.height = Mathf.Max(1, Mathf.RoundToInt(target.height * flameScale));
+                    var flameDepthDesc = depthDesc;
+                    flameDepthDesc.name = "_LowResFlamesDepth";
+                    flameDepthDesc.width = flameDesc.width;
+                    flameDepthDesc.height = flameDesc.height;
+                    flameDepth = renderGraph.CreateTexture(flameDepthDesc);
+                }
                 flames = renderGraph.CreateTexture(flameDesc);
+                // Read by the composite, which draws later in this camera's frame.
+                Shader.SetGlobalVector(FlamesSizeId, new Vector4(flameDesc.width, flameDesc.height, 1f / flameDesc.width, 1f / flameDesc.height));
+                Shader.SetGlobalFloat(FlamesSharpenId, SharpenFlames ? 1f : 0f);
             }
 
             // First the depth-only scene, and the flames against it.
@@ -336,6 +372,7 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
                     SortingCriteria.CommonOpaque, drawOccluders ? occluderLayers : 0,
                     TwoSidedOccluders ? TwoSidedDepthOnlyState : DepthOnlyState);
                 builder.UseRendererList(data.occluders);
+                data.drawOccluders = true;
                 if (drawFlames)
                 {
                     data.additiveFlames = Renderers(renderGraph, frameData, additiveFlameTags, RenderQueueRange.transparent,
@@ -344,7 +381,7 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
                     builder.SetRenderAttachment(flames, 0, AccessFlags.Write);
                     builder.SetGlobalTextureAfterPass(flames, FlamesTextureId);
                 }
-                builder.SetRenderAttachmentDepth(depth, AccessFlags.Write);
+                builder.SetRenderAttachmentDepth(flameDepth, AccessFlags.Write);
                 builder.AllowPassCulling(false);
                 data.drawFlames = drawFlames;
                 // While the viewer is in the smoke, the flames' light fades out
@@ -373,9 +410,18 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
 
             // Then the flames' steam and the smoke, against the same depth. The
             // render graph joins the two into one render pass, so the depth
-            // never leaves the GPU's tile memory.
+            // never leaves the GPU's tile memory. With flames of their own
+            // size, the smoke draws its own depth-only scene first.
             using (var builder = renderGraph.AddRasterRenderPass<PassData>("Low Res Smoke", out PassData data, profilingSampler))
             {
+                data.drawOccluders = ownFlameScale;
+                if (ownFlameScale)
+                {
+                    data.occluders = Renderers(renderGraph, frameData, depthTags, RenderQueueRange.opaque,
+                        SortingCriteria.CommonOpaque, drawOccluders ? occluderLayers : 0,
+                        TwoSidedOccluders ? TwoSidedDepthOnlyState : DepthOnlyState);
+                    builder.UseRendererList(data.occluders);
+                }
                 data.alphaFlames = Renderers(renderGraph, frameData, alphaFlameTags, RenderQueueRange.transparent,
                     SortingCriteria.CommonTransparent, drawFlames ? flameLayer.value : 0, SmokeState);
                 data.smoke = Renderers(renderGraph, frameData, smokeTags, RenderQueueRange.transparent,
@@ -383,11 +429,13 @@ public sealed class LowResSmokeFeature : ScriptableRendererFeature
                 builder.UseRendererList(data.alphaFlames);
                 builder.UseRendererList(data.smoke);
                 builder.SetRenderAttachment(smoke, 0, AccessFlags.Write);
-                builder.SetRenderAttachmentDepth(depth, AccessFlags.Read);
+                builder.SetRenderAttachmentDepth(depth, ownFlameScale ? AccessFlags.Write : AccessFlags.Read);
                 builder.SetGlobalTextureAfterPass(smoke, SmokeTextureId);
                 builder.AllowPassCulling(false);
                 builder.SetRenderFunc((PassData passData, RasterGraphContext context) =>
                 {
+                    if (passData.drawOccluders)
+                        context.cmd.DrawRendererList(passData.occluders);
                     context.cmd.DrawRendererList(passData.alphaFlames);
                     context.cmd.DrawRendererList(passData.smoke);
                 });

@@ -1973,6 +1973,33 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     }
 
     /// <summary>
+    /// Whether a point, such as a viewer's head, is inside the house: in the
+    /// rooms the smoke of any enabled IgnisSmokeDiffusion can fill. True when
+    /// none of them knows its rooms (no contained smoke), so callers keep
+    /// their indoor settings.
+    /// </summary>
+    public static bool InsideRoomsAt(Vector3 position)
+    {
+        bool known = false;
+        for (int i = 0; i < Active.Count; i++)
+        {
+            List<FireFront> list = Active[i].fronts;
+            for (int f = 0; f < list.Count; f++)
+            {
+                RoomAir room = list[f].room;
+                if (room == null || room.boxes == null)
+                    continue;
+
+                known = true;
+                if (position.y > room.floorY - 0.5f && position.y < room.ceilingY + 0.5f && RoomOf(room.boxes, position) >= 0)
+                    return true;
+            }
+        }
+
+        return !known;
+    }
+
+    /// <summary>
     /// How deep a point, such as a viewer's head, is in the smoke of any
     /// enabled IgnisSmokeDiffusion, from 0 (clear air) to 1 (see ImmersionAt).
     /// </summary>

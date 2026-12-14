@@ -80,10 +80,14 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     [SerializeField] private bool lowResSmoke = true;
     [Tooltip("Width and height of the smoke and flames as a share of the frame's. 0 keeps the renderer feature's own setting (0.35). On Quest 3 with the effects batched (2026-12-13), 0.35 took 13.3 ms of GPU time at the burning stove against 10.8 ms at 0.25, and dropped it to 70 FPS; the flames are sharper at 0.35. The perf probe's -e smokescale launch extra overrides it for a test run.")]
     [SerializeField, Range(0f, 1f)] private float smokeResolution = 0.25f;
-    [Tooltip("Width and height of the flames as a share of the frame's, when more than Smoke Resolution: the flames get a texture and a depth-only copy of the scene of their own. 0 draws them with the smoke. On Quest 3 (2026-12-13), 0.35 cost about 0.7 ms of GPU time at the burning stove (11.5 against 10.8 ms) and kept 72 FPS; 0.5 dropped to 68 FPS crouched beside it.")]
+    [Tooltip("Width and height of the flames as a share of the frame's, when more than Smoke Resolution, while the viewer is inside the house: the flames get a texture and a depth-only copy of the scene of their own. 0 draws them with the smoke. On Quest 3 (2026-12-13), 0.35 cost about 0.7 ms of GPU time at the burning stove (11.5 against 10.8 ms) and kept 72 FPS; 0.5 dropped to 68 FPS crouched beside it. Outside, where the flames only show through windows, the extra depth copy draws the street again and cost 2-2.7 ms, so there they share the smoke's.")]
     [SerializeField, Range(0f, 1f)] private float flameResolution = 0.35f;
     [Tooltip("Scene objects, by name, whose renderers move to the FarScenery layer, which the low-resolution smoke's depth-only copy of the scene leaves out. Only scenery that can never stand in front of the smoke: the skyline. Not the neighbor houses, which can hide the smoke venting from a window. Objects with a collider are left alone.")]
     [SerializeField] private string[] farSceneryRoots = { "Silhouettes" };
+    [Tooltip("Draws the far scenery into the sky once at startup and stops drawing it as geometry (FarSceneryBackdrop). Around Base the skyline is 1.34M triangles over 300 m away: it cost most of the GPU time looking west from the front yard (20-24 ms, 40 FPS) and shimmered.")]
+    [SerializeField] private bool bakeFarScenery = true;
+    [Tooltip("Scenery outside the house that the smoke's depth copy leaves out, though from a few places it could stand in front of smoke venting from the house, which then shows over it. On a 360 size-up their triangles cost most of the GPU time: on Quest 3 (2026-12-13) the 349k-triangle pickup truck took 4-6 ms facing it and the street 4-5 ms, drawn once for the frame and again for each depth copy. Renderers with a collider of their own stay, to keep their physics layer. They are not baked into the sky.")]
+    [SerializeField] private string[] depthCopySkipRoots = { "Ford F250", "ENVIRONMENT/Buildings", "Neighborhood/OneSideOfStreet", "Neighborhood/OtherSideOfStreet" };
 
     [Header("Post Processing")]
     [Tooltip("Renders the headset camera's post-processing only while the PlayerHeatCue vignette shows (QuestPostProcessing). Saves about 1.6 ms a frame on Quest 3; the scene's tonemapping, bloom and light vignette barely show there.")]
@@ -96,6 +100,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     private readonly List<XRDisplaySubsystem> displays = new();
     private float appliedFoveation = -1f;
     private float lastSmokeTime = float.NegativeInfinity;
+    private bool viewerInside = true;
     private UniversalRenderPipelineAsset scaledAsset;
     private float authoredRenderScale;
     private float appliedRenderScale = -1f;
@@ -151,6 +156,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     {
         if (LowResSmokeFeature.HasSmoke)
             lastSmokeTime = Time.unscaledTime;
+        UpdateFlameResolution();
 
         bool smokeInView = SmokeFoveation && Time.unscaledTime - lastSmokeTime <= smokeFoveationHoldSeconds;
         float level = smokeInView ? Mathf.Max(foveationLevel, smokeFoveationLevel) : foveationLevel;
@@ -354,7 +360,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         LowResSmokeFeature.LowRes = true;
         if (smokeResolution > 0f)
             LowResSmokeFeature.ScaleOverride = smokeResolution;
-        LowResSmokeFeature.FlameScale = flameResolution;
+        LowResSmokeFeature.FlameScale = viewerInside ? flameResolution : 0f;
 
         if (!lowResSmoke)
             return;
@@ -370,7 +376,25 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         if (layer < 0 || farSceneryRoots == null)
             return;
 
-        foreach (string rootName in farSceneryRoots)
+        List<Renderer> far = MoveToLayer(farSceneryRoots, layer);
+        List<Renderer> skipped = MoveToLayer(depthCopySkipRoots, layer);
+        if (bakeFarScenery && far.Count > 0)
+        {
+            FarSceneryBackdrop backdrop = GetComponent<FarSceneryBackdrop>();
+            if (backdrop == null)
+                backdrop = gameObject.AddComponent<FarSceneryBackdrop>();
+            backdrop.Bake(far, layer, skipped);
+        }
+    }
+
+    /// <summary>Moves the renderers under the named roots (paths allowed) that have no collider of their own to Layer.</summary>
+    private static List<Renderer> MoveToLayer(string[] roots, int layer)
+    {
+        var moved = new List<Renderer>();
+        if (roots == null)
+            return moved;
+
+        foreach (string rootName in roots)
         {
             GameObject root = string.IsNullOrEmpty(rootName) ? null : GameObject.Find(rootName);
             if (root == null)
@@ -378,10 +402,32 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
 
             foreach (Renderer renderer in root.GetComponentsInChildren<Renderer>(true))
             {
-                if (renderer.GetComponent<Collider>() == null)
-                    renderer.gameObject.layer = layer;
+                if (renderer.GetComponent<Collider>() != null)
+                    continue;
+
+                renderer.gameObject.layer = layer;
+                moved.Add(renderer);
             }
         }
+
+        return moved;
+    }
+
+    /// <summary>
+    /// The flames' own resolution and depth copy only while the viewer is
+    /// inside the house; outside they share the smoke's. Set on a change
+    /// only, so the perf probe can override it.
+    /// </summary>
+    private void UpdateFlameResolution()
+    {
+        Camera viewer = Camera.main;
+        bool inside = viewer == null || IgnisSmokeDiffusion.InsideRoomsAt(viewer.transform.position);
+        if (inside == viewerInside)
+            return;
+
+        viewerInside = inside;
+        LowResSmokeFeature.FlameScale = inside ? flameResolution : 0f;
+        Debug.Log(inside ? "[QuestPerf] viewer inside: flames at their own resolution" : "[QuestPerf] viewer outside: flames share the smoke's resolution");
     }
 
     private static void DisableBloom()

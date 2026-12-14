@@ -127,6 +127,9 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     // Room boxes are measured this far under the ceiling, above door headers,
     // so rays from a room do not leave it through a doorway.
     const float RoomProbeBelowCeiling = 0.25f;
+    // Meters up into the smoke layer over which a viewer's head goes from
+    // clear air to fully in the smoke (ImmersionAt).
+    const float ImmersionRamp = 0.5f;
     const float RoomProbeRange = 40f;
     const float MinRoomHalfSize = 0.25f;
     const string WindowVentResource = "Smoke/Window_smoke_vent";
@@ -291,6 +294,22 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     [Range(0.2f, 1f)]
     public float plumeSpeed = 0.5f;
 
+    [Header("Viewer In Smoke")]
+    [Tooltip("Adds a SmokeImmersionFog, unless the scene has one, so the room disappears into the smoke while the viewer's head is in the smoke layer. The smoke's own cards that are nearest the head slip past the camera and drop out of view, so without it the viewer sees a clear space around them.")]
+    public bool fogWhenInside = true;
+
+    [Tooltip("How thick the smoke is to a viewer standing in it far from the burning room, as a share of the burning room's. The smoke that hides the view is thickest in the room with the fire and thins gradually away from it, but still fills the other rooms. 0.3 lets a viewer see about 5 m where the burning room shows 1.5 m.")]
+    [Range(0.05f, 1f)]
+    public float farSmokeThickness = 0.3f;
+
+    [Tooltip("Meters below the bottom of the smoke volumes where a viewer's head starts to be in the smoke. The lower edge of a real smoke layer is soft, and a trainee should have to get low to see under it: with the layer banked down to 1 m, 0.3 clears the view below 0.7 m and hides it fully from 1.2 m. 0 starts at the volumes.")]
+    [Range(0f, 1f)]
+    public float viewerSmokeBelowLayer = 0.3f;
+
+    [Tooltip("Meters beyond the burning room, along the open floor the smoke spreads over, in which the smoke a viewer stands in thins from the burning room's thickness to Far Smoke Thickness.")]
+    [Min(0.1f)]
+    public float smokeThinsOverMeters = 8f;
+
     [Tooltip("The drifting volumes leave smoke behind them that lingers where it was put, instead of churning out new smoke all the time. A volume only adds smoke where the air does not hold enough yet, so the rooms fill evenly. Needs Contain Smoke. Off, every volume churns like the plume.")]
     public bool lingeringSmoke = true;
 
@@ -454,6 +473,8 @@ public class IgnisSmokeDiffusion : MonoBehaviour
     public Vector3 generatedBlockScale = new Vector3(1.2f, 0.7f, 1.2f);
 
     readonly List<FireFront> fronts = new List<FireFront>();
+    // Every enabled IgnisSmokeDiffusion, for ImmersionAtPoint.
+    static readonly List<IgnisSmokeDiffusion> Active = new List<IgnisSmokeDiffusion>();
     readonly RaycastHit[] boundaryHits = new RaycastHit[16];
     readonly RaycastHit[] castHits = new RaycastHit[32];
     Transform blockHolder;
@@ -597,6 +618,9 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         // as 1 / Other Room Speed meters because smoke moves slower there.
         // Divided by Front Speed it is when the edge of the smoke gets there.
         public float[] spreadMeters;
+        // Meters of that way that lie outside the burning room, uncounted: 0
+        // in the burning room, growing through the rooms beyond it.
+        public float[] awayMeters;
     }
 
     enum VolumePhase
@@ -667,8 +691,17 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         SmokeRoomClipVolumes.EdgeFade = wallFadeWidth;
     }
 
+    void OnEnable()
+    {
+        Active.Add(this);
+        // Thick smoke hides the room from a viewer whose head is in it.
+        if (fogWhenInside && Object.FindAnyObjectByType<SmokeImmersionFog>() == null)
+            gameObject.AddComponent<SmokeImmersionFog>();
+    }
+
     void OnDisable()
     {
+        Active.Remove(this);
         ClearFronts();
     }
 
@@ -1840,6 +1873,7 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         const float Diagonal = 1.41421356f;
         int count = room.cells.Length;
         room.spreadMeters = new float[count];
+        room.awayMeters = new float[count];
         for (int i = 0; i < count; i++)
             room.spreadMeters[i] = float.PositiveInfinity;
 
@@ -1883,11 +1917,13 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         if (neighbor < 0)
             return;
 
-        float meters = room.spreadMeters[cell] + length * (AwayFromFire(room, neighbor) ? awayStep : CellSize);
+        bool away = AwayFromFire(room, neighbor);
+        float meters = room.spreadMeters[cell] + length * (away ? awayStep : CellSize);
         if (meters >= room.spreadMeters[neighbor] - 0.001f)
             return;
 
         room.spreadMeters[neighbor] = meters;
+        room.awayMeters[neighbor] = room.awayMeters[cell] + (away ? length * CellSize : 0f);
         queue.Enqueue(neighbor);
     }
 
@@ -1934,6 +1970,109 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         float height = AwayFromFire(room, cell) ? otherRoomLowestSmokeHeight : lowestSmokeHeight;
         float lowest = Mathf.Min(top, room.floorY + height);
         return Mathf.Lerp(top, lowest, Banked(front, cell));
+    }
+
+    /// <summary>
+    /// How deep a point, such as a viewer's head, is in the smoke of any
+    /// enabled IgnisSmokeDiffusion, from 0 (clear air) to 1 (see ImmersionAt).
+    /// </summary>
+    public static float ImmersionAtPoint(Vector3 position)
+    {
+        float deepest = 0f;
+        for (int i = 0; i < Active.Count; i++)
+            deepest = Mathf.Max(deepest, Active[i].ImmersionAt(position));
+        return deepest;
+    }
+
+    /// <summary>
+    /// How deep a point is in this smoke, from 0 to 1. It follows the layer the
+    /// volumes fill: 0 outside the rooms the smoke can reach, where the edge
+    /// of the smoke has not arrived, or more than Viewer Smoke Below Layer
+    /// below the bottom of the layer, rising
+    /// to 1 Immersion Ramp meters up into it. That is scaled by how much of its
+    /// full smoke the air there holds by now, by how thick the smoke still is
+    /// while it clears after the fire, and by how far the point is from the
+    /// burning room (ViewerSmokeThickness).
+    /// </summary>
+    public float ImmersionAt(Vector3 position)
+    {
+        float deepest = 0f;
+        for (int f = 0; f < fronts.Count; f++)
+        {
+            FireFront front = fronts[f];
+            RoomAir room = front.room;
+            if (room == null || position.y < room.floorY || position.y > room.ceilingY)
+                continue;
+            // Inside the house: next to an outside wall, the nearest open cell can be indoors.
+            if (room.boxes != null && RoomOf(room.boxes, position) < 0)
+                continue;
+
+            int cell = CellNear(room, position);
+            if (cell < 0 || ArrivalSeconds(room, cell) > front.burnSeconds)
+                continue;
+
+            float inside = Mathf.Clamp01((position.y - (LayerBottom(front, cell) - viewerSmokeBelowLayer)) / ImmersionRamp);
+            if (inside > 0f)
+                deepest = Mathf.Max(deepest, inside * ViewerSmokeThickness(room, cell) * BuildUp(front, cell) * SmokeStrength(front));
+        }
+
+        return deepest;
+    }
+
+    /// <summary>
+    /// How thick the smoke at a cell is to a viewer standing in it, as a share
+    /// of the burning room's: 1 there and at its doorways, thinning to Far
+    /// Smoke Thickness over Smoke Thins Over Meters beyond them.
+    /// </summary>
+    float ViewerSmokeThickness(RoomAir room, int cell)
+    {
+        if (room.awayMeters == null || cell < 0 || cell >= room.awayMeters.Length)
+            return 1f;
+
+        float t = Mathf.Clamp01(room.awayMeters[cell] / Mathf.Max(0.1f, smokeThinsOverMeters));
+        return Mathf.Lerp(1f, farSmokeThickness, t);
+    }
+
+    /// <summary>The open cell at a point, or one next to it when furniture fills that one; -1 when there is none.</summary>
+    static int CellNear(RoomAir room, Vector3 position)
+    {
+        Vector2Int center = ToCell(room, position);
+        if (room.cellIndex.TryGetValue(center, out int cell))
+            return cell;
+
+        for (int z = -1; z <= 1; z++)
+        {
+            for (int x = -1; x <= 1; x++)
+            {
+                if (room.cellIndex.TryGetValue(center + new Vector2Int(x, z), out cell))
+                    return cell;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// How thick a fire's lingering smoke still is, from 1 while it burns down
+    /// to 0 as the smoke clears after the fire: each fading volume counts by
+    /// how much of its opacity it has left.
+    /// </summary>
+    static float SmokeStrength(FireFront front)
+    {
+        float sum = 0f;
+        int count = 0;
+        for (int i = 0; i < front.volumes.Count; i++)
+        {
+            SmokeVolume volume = front.volumes[i];
+            if (!volume.lingers || volume.smoke == null)
+                continue;
+
+            sum += volume.phase != VolumePhase.Fading ? 1f
+                : volume.fadeStartAlpha > 0f ? Mathf.Clamp01(volume.alpha / volume.fadeStartAlpha) : 0f;
+            count++;
+        }
+
+        return count > 0 ? sum / count : front.burning ? 1f : 0f;
     }
 
     /// <summary>

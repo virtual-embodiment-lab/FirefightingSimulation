@@ -13,15 +13,21 @@
 // Smoke material: _Source 0, Blend One OneMinusSrcAlpha. The smoke texture
 //   holds the smoke's color, already multiplied by its opacity, and its
 //   opacity, so it goes over the frame the way the smoke's own cards would.
+// Sky material (SmokeImmersionFog): _Source 2, _AtFar 1, ZTest LessEqual,
+//   Blend One OneMinusSrcAlpha. It lies on the far plane, so it covers only
+//   the sky, which the fog does not reach, with _SkyColor (premultiplied).
 Shader "Hidden/LowResSmoke/Composite"
 {
     Properties
     {
-        _Source ("Source (0 smoke, 1 flames)", Float) = 0
+        _Source ("Source (0 smoke, 1 flames, 2 sky)", Float) = 0
         _SrcBlend ("Src Blend", Float) = 1
         _DstBlend ("Dst Blend", Float) = 10
         _SrcBlendAlpha ("Src Blend Alpha", Float) = 1
         _DstBlendAlpha ("Dst Blend Alpha", Float) = 10
+        _ZTest ("ZTest", Float) = 8
+        _AtFar ("On the far plane", Float) = 0
+        _SkyColor ("Sky color, premultiplied", Vector) = (0, 0, 0, 0)
     }
 
     SubShader
@@ -34,7 +40,7 @@ Shader "Hidden/LowResSmoke/Composite"
             Tags { "LightMode" = "SRPDefaultUnlit" }
             Cull Off
             ZWrite Off
-            ZTest Always
+            ZTest [_ZTest]
             Blend [_SrcBlend] [_DstBlend], [_SrcBlendAlpha] [_DstBlendAlpha]
 
             HLSLPROGRAM
@@ -46,6 +52,8 @@ Shader "Hidden/LowResSmoke/Composite"
             TEXTURE2D_X(_LowResSmokeTexture);
             TEXTURE2D_X(_LowResFlamesTexture);
             float _Source;
+            float _AtFar;
+            float4 _SkyColor;
 
             struct Attributes
             {
@@ -64,13 +72,15 @@ Shader "Hidden/LowResSmoke/Composite"
                 Varyings output;
                 UNITY_SETUP_INSTANCE_ID(input);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(output);
-                output.positionCS = float4(input.positionOS.xy, UNITY_NEAR_CLIP_VALUE, 1.0);
+                output.positionCS = float4(input.positionOS.xy, _AtFar > 0.5 ? UNITY_RAW_FAR_CLIP_VALUE : UNITY_NEAR_CLIP_VALUE, 1.0);
                 return output;
             }
 
             half4 Frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                if (_Source > 1.5)
+                    return _SkyColor;
                 // The texture was drawn with the frame's own projection, so a
                 // pixel of the frame and the same place in the texture line up
                 // in framebuffer space, however either one is flipped.

@@ -86,8 +86,10 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     [SerializeField] private string[] farSceneryRoots = { "Silhouettes" };
     [Tooltip("Draws the far scenery into the sky once at startup and stops drawing it as geometry (FarSceneryBackdrop). Around Base the skyline is 1.34M triangles over 300 m away: it cost most of the GPU time looking west from the front yard (20-24 ms, 40 FPS) and shimmered.")]
     [SerializeField] private bool bakeFarScenery = true;
-    [Tooltip("Scenery outside the house that the smoke's depth copy leaves out, though from a few places it could stand in front of smoke venting from the house, which then shows over it. On a 360 size-up their triangles cost most of the GPU time: on Quest 3 (2026-12-13) the 349k-triangle pickup truck took 4-6 ms facing it and the street 4-5 ms, drawn once for the frame and again for each depth copy. Renderers with a collider of their own stay, to keep their physics layer. They are not baked into the sky.")]
-    [SerializeField] private string[] depthCopySkipRoots = { "Ford F250", "ENVIRONMENT/Buildings", "Neighborhood/OneSideOfStreet", "Neighborhood/OtherSideOfStreet" };
+    [Tooltip("Scenery outside the house that the smoke's depth copy leaves out, though from a few places it could stand in front of smoke venting from the house, which then shows over it. On a 360 size-up their triangles cost most of the GPU time: on Quest 3 (2026-12-13) the street took 4-5 ms, drawn once for the frame and again for each depth copy. Not the pickup truck across the street: left out (2026-12-14), the house's smoke showed as a grey patch on its cab seen from behind it. Renderers with a collider of their own stay, to keep their physics layer. They are not baked into the sky.")]
+    [SerializeField] private string[] depthCopySkipRoots = { "ENVIRONMENT/Buildings", "Neighborhood/OneSideOfStreet", "Neighborhood/OtherSideOfStreet" };
+    [Tooltip("Houses, by name (paths allowed), whose furniture is not drawn on Quest: every mesh renderer under them whose mesh has a name. Their generated walls, floors and roofs have unnamed meshes and stay drawn, and every collider stays, for movement and haptics. Around Base the two rows of neighbor houses hold about 480k triangles of furniture (gas stoves alone 184k) that does not show from the street; on Quest 3 (2026-12-14) hiding it took facing southwest from the front yard from 12.9 to 10.8 ms of GPU time, 69 to 72 FPS. Never the burning house: empty this for a scenario that sets one of these houses on fire.")]
+    [SerializeField] private string[] hiddenFurnitureRoots = { "Neighborhood/OneSideOfStreet", "Neighborhood/OtherSideOfStreet" };
 
     [Header("Post Processing")]
     [Tooltip("Renders the headset camera's post-processing only while the PlayerHeatCue vignette shows (QuestPostProcessing). Saves about 1.6 ms a frame on Quest 3; the scene's tonemapping, bloom and light vignette barely show there.")]
@@ -143,6 +145,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
             ApplyFireBudget();
         ApplyCloseUpBudget();
         ApplySmokeResolution();
+        HideFurniture();
         if (disableBloom)
             DisableBloom();
         if (postProcessingOnlyForHeatCue && GetComponent<QuestPostProcessing>() == null)
@@ -411,6 +414,34 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         }
 
         return moved;
+    }
+
+    /// <summary>Stops drawing the furniture in the houses under Hidden Furniture Roots; their colliders stay.</summary>
+    private void HideFurniture()
+    {
+        if (hiddenFurnitureRoots == null)
+            return;
+
+        int hidden = 0;
+        foreach (string rootName in hiddenFurnitureRoots)
+        {
+            GameObject root = string.IsNullOrEmpty(rootName) ? null : GameObject.Find(rootName);
+            if (root == null)
+                continue;
+
+            foreach (MeshRenderer renderer in root.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                MeshFilter filter = renderer.GetComponent<MeshFilter>();
+                if (!renderer.enabled || filter == null || filter.sharedMesh == null || string.IsNullOrEmpty(filter.sharedMesh.name))
+                    continue;
+
+                renderer.enabled = false;
+                hidden++;
+            }
+        }
+
+        if (hidden > 0)
+            Debug.Log("[QuestPerf] hid " + hidden + " furniture renderers in the neighbors' houses");
     }
 
     /// <summary>

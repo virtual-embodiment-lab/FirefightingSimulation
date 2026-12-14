@@ -700,3 +700,49 @@ truck) and `-e perf rooms` (in-smoke at
 1.65, 1.2, 0.9 and 0.7 m in five rooms). Writing `walk` to
 `perf-mode.txt` in the app's files folder starts a walk log on a launch from
 the app library, which passes no extras (not yet seen working).
+
+Walk 7 measured (2026-12-14, `-e perf outside`, GPU ms, 72 FPS unless
+noted; walk 6 settings with the skyline baked in brackets):
+
+| Spot | Walk 7 | Flames' own copy | Street and truck in the copy | No truck | No neighbor furniture | Truck shadow from body | No sun shadows |
+|---|---|---|---|---|---|---|---|
+| West | 11.7 (16.2) | 13.2 | 13.2 (70 FPS) | 10.3 | 10.7 | 11.1 | 11.0 |
+| Southwest | 12.9, 69 FPS (16.5) | 14.4 (62) | 14.6 (62) | 10.6 | 10.8 | 12.1 | 11.8 |
+| Door | 10.3 (13.0) | 10.5 | 11.1 | 8.1 | 10.2 | 10.3 | 9.8 |
+| East | 9.3 (10.6) | 10.3 | 9.5 | 9.3 | 9.7 | 10.1 | 9.5 |
+| Behind the truck | 11.1 | | 12.7 (70) | | | | |
+
+Weaker foveation and 1.2x eye buffers still cost 0.5-2 ms outside, too much
+facing southwest. The neighbors' furniture does not show from the street
+(shots at all three spots look the same without it). Behind the truck,
+the house's smoke drew over the truck's cab as a grey patch.
+
+Walk 8 (user's choice): QuestPerformanceSettings' Hidden Furniture Roots
+stops drawing every renderer with a named mesh in the two rows of neighbor
+houses (132 renderers, 480k triangles; colliders stay), and the truck is
+back in the smoke's depth copy.
+
+`-e perf rooms` (walk 7), how deep the head is in the smoke (0-1), with
+GPU time 9-12 ms and 72 FPS everywhere:
+
+| Room | 1.65 m | 1.2 m | 0.9 m | 0.7 m |
+|---|---|---|---|---|
+| Kitchen (fire) | 1.00 | 1.00 | 0.80 | 0.40 |
+| Hall | 0.82 | 0.82 | 0.33 | 0 |
+| Front room | 0.57 | 0.57 | 0.23 | 0 |
+| Back room | 0.30 | 0.30 | 0.12 | 0 |
+| Far corner | 0.30 | 0.30 | 0.12 | 0 |
+
+Thickest in the burning room and thinner farther away, as asked; getting
+down to 0.7 m clears the view everywhere but the kitchen, where the layer
+has banked lower.
+
+Walk 8 measured (2026-12-14, `-e perf outside`, GPU ms; walk 7 in
+brackets): west 10.7 (11.7), southwest 11.8-12.2 at 72 FPS (12.9, 69 FPS),
+door 10.7 (10.3), east 9.9 (9.3), behind the truck 11.7 (11.1). 72 FPS at
+every spot; the device log reports 133 furniture renderers hidden. Behind
+the truck the grey patch is gone, though the head sat a little differently
+this run, so the venting window no longer lined up behind the cab; with
+the truck in the depth copy, as in walk 7's street-in-the-copy step that
+removed the patch, smoke behind it is hidden. Weaker foveation or 1.2x eye
+buffers still drop facing southwest to 65-71 FPS.

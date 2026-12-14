@@ -68,16 +68,20 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     [SerializeField, Range(0f, 1f)] private float questFlameParticles = 0.3f;
     [Tooltip("Flame brightness on Quest, in place of IgnisSmokeDiffusion's Flame Brightness. 1 keeps the plugin's own; above it, stacked flames wash out to yellow. 0 keeps IgnisSmokeDiffusion's value.")]
     [SerializeField, Range(0f, 3f)] private float questFlameBrightness = 1f;
-    [Tooltip("Size of the plume's particles on Quest, in place of IgnisSmokeDiffusion's Plume Particle Size: a narrower, more defined column over the fire that costs far less up close. 0 keeps that value.")]
-    [SerializeField, Range(0f, 1f)] private float questPlumeParticleSize = 0.4f;
-    [Tooltip("How opaque the plume's particles are on Quest, in place of IgnisSmokeDiffusion's Plume Opacity, so the narrower plume still hides the fire. Opacity costs no GPU time. 0 keeps that value.")]
-    [SerializeField, Range(0f, 6f)] private float questPlumeOpacity = 4f;
+    [Tooltip("Size of the plume's particles on Quest, in place of IgnisSmokeDiffusion's Plume Particle Size: a narrower, more defined column over the fire that costs far less up close. 0.4 (until 2026-12-13) gave a stove fire a column that looked too big for it. 0 keeps that value.")]
+    [SerializeField, Range(0f, 1f)] private float questPlumeParticleSize = 0.3f;
+    [Tooltip("How opaque the plume's particles are on Quest, in place of IgnisSmokeDiffusion's Plume Opacity. 4 (until 2026-12-13) made a solid column that hid the stove fire and looked too intense for it. Opacity costs no GPU time. 0 keeps that value.")]
+    [SerializeField, Range(0f, 6f)] private float questPlumeOpacity = 2.5f;
+    [Tooltip("How opaque the lingering room smoke's particles are on Quest, in place of IgnisSmokeDiffusion's Lingering Opacity. At its 3 the smoke on Quest was too easy to see through. Opacity costs no GPU time. 0 keeps that value.")]
+    [SerializeField, Range(0f, 8f)] private float questLingeringOpacity = 4.5f;
 
     [Header("Smoke Resolution")]
     [Tooltip("Draws the house smoke at a lower resolution than the rest of the frame (LowResSmokeFeature on the Quest renderer), so up close it fills far fewer pixels. Soft smoke looks nearly the same.")]
     [SerializeField] private bool lowResSmoke = true;
-    [Tooltip("Width and height of the smoke and flames as a share of the frame's. 0 keeps the renderer feature's own setting (0.35). 0.25 saves about 6-7 ms a frame next to a burning stove on Quest 3, for slightly softer smoke and duller flames.")]
+    [Tooltip("Width and height of the smoke and flames as a share of the frame's. 0 keeps the renderer feature's own setting (0.35). On Quest 3 with the effects batched (2026-12-13), 0.35 took 13.3 ms of GPU time at the burning stove against 10.8 ms at 0.25, and dropped it to 70 FPS; the flames are sharper at 0.35. The perf probe's -e smokescale launch extra overrides it for a test run.")]
     [SerializeField, Range(0f, 1f)] private float smokeResolution = 0.25f;
+    [Tooltip("Width and height of the flames as a share of the frame's, when more than Smoke Resolution: the flames get a texture and a depth-only copy of the scene of their own. 0 draws them with the smoke. On Quest 3 (2026-12-13), 0.35 cost about 0.7 ms of GPU time at the burning stove (11.5 against 10.8 ms) and kept 72 FPS; 0.5 dropped to 68 FPS crouched beside it.")]
+    [SerializeField, Range(0f, 1f)] private float flameResolution = 0.35f;
     [Tooltip("Scene objects, by name, whose renderers move to the FarScenery layer, which the low-resolution smoke's depth-only copy of the scene leaves out. Only scenery that can never stand in front of the smoke: the skyline. Not the neighbor houses, which can hide the smoke venting from a window. Objects with a collider are left alone.")]
     [SerializeField] private string[] farSceneryRoots = { "Silhouettes" };
 
@@ -326,7 +330,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
     {
         Shader.SetGlobalVector(SmokeNearBudgetId, new Vector4(smokeNearCardWidth, smokeNearSkip, 0f, 0f));
 
-        if (questFlameParticles <= 0f && questFlameBrightness <= 0f && questPlumeParticleSize <= 0f && questPlumeOpacity <= 0f)
+        if (questFlameParticles <= 0f && questFlameBrightness <= 0f && questPlumeParticleSize <= 0f && questPlumeOpacity <= 0f && questLingeringOpacity <= 0f)
             return;
 
         foreach (IgnisSmokeDiffusion diffusion in FindObjectsByType<IgnisSmokeDiffusion>(FindObjectsSortMode.None))
@@ -340,6 +344,8 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
             // Read whenever a volume's opacity is applied, so a burning plume takes it too.
             if (questPlumeOpacity > 0f)
                 diffusion.plumeOpacity = questPlumeOpacity;
+            if (questLingeringOpacity > 0f)
+                diffusion.lingeringOpacity = questLingeringOpacity;
         }
     }
 
@@ -348,6 +354,7 @@ public sealed class QuestPerformanceSettings : MonoBehaviour
         LowResSmokeFeature.LowRes = true;
         if (smokeResolution > 0f)
             LowResSmokeFeature.ScaleOverride = smokeResolution;
+        LowResSmokeFeature.FlameScale = flameResolution;
 
         if (!lowResSmoke)
             return;

@@ -26,6 +26,9 @@ using UnityEngine.XR;
 ///     the same with no fire, inside the house next to the stove (HouseSteps)
 ///   ... -e perf fire
 ///     the probe's fire, with occlusion culling on and off (FireSteps)
+///   ... -e perf smoke
+///     the smoke's parts one at a time, where a walk through Base needed the
+///     most GPU time (SmokeSteps), after the house has filled with smoke
 ///   ... -e perf walk
 ///     nothing scripted: someone walks the scene, usually unplugged, which
 ///     ends logcat. Every second also goes to a file on the headset: FPS,
@@ -182,6 +185,68 @@ public sealed class QuestPerfProbe : MonoBehaviour
         new Step { label = "fire-no-occlusion", apply = p => p.WithoutOcclusionCulling() },
         new Step { label = "fire-baseline", apply = p => null },
     };
+
+    // "-e perf smoke": what the smoke costs where the user's walk through Base
+    // (2026-12-13, questperf-walk-20261213-184738.csv) needed the most GPU
+    // time, 20-22 ms. The house fire burns from the start and its smoke fills
+    // the house by about 150 s, so the run waits for that first. At each spot
+    // the view is held where the head was, facing the same way (the walk log
+    // has no pitch), and each change sits between two baselines. The eye
+    // buffers stay at the render pipeline asset's scale all run, as in smoke.
+    const string SmokeBuildsLabel = "smoke-builds";
+    const float SmokeBuildSeconds = 170f;
+
+    struct Spot
+    {
+        public string name;
+        public Vector3 eye;
+        public float yaw;
+    }
+
+    static readonly Spot[] WalkSpots =
+    {
+        new Spot { name = "a", eye = new Vector3(5.14f, 1.32f, 16.40f), yaw = 285f },
+        new Spot { name = "b", eye = new Vector3(-0.99f, 1.31f, -0.72f), yaw = 76f },
+        new Spot { name = "c", eye = new Vector3(12.29f, 1.31f, 15.02f), yaw = 231f },
+    };
+
+    static readonly Step[] SmokeSteps = BuildSmokeSteps();
+
+    static Step[] BuildSmokeSteps()
+    {
+        var list = new List<Step> { new Step { label = SmokeBuildsLabel, apply = p => p.LightFire() } };
+        foreach (Spot spot in WalkSpots)
+        {
+            Spot at = spot;
+            list.Add(new Step { label = "go-" + at.name, apply = p => p.HoldAt(at) });
+            void Change(string label, System.Func<QuestPerfProbe, System.Action> apply)
+            {
+                list.Add(new Step { label = at.name + "-" + label, apply = apply });
+                list.Add(new Step { label = at.name + "-baseline", apply = p => null });
+            }
+            Change("no-lingering", p => p.HideEffects("Only_smoke_lingering"));
+            Change("no-contained", p => p.HideEffects("Only_smoke_contained"));
+            Change("no-plume", p => p.HideEffects("Only_smoke_plume"));
+            Change("no-vent", p => p.HideEffects("Window_smoke"));
+            Change("no-flames", p => p.HideEffects("Flame_box"));
+            Change("no-fire-effects", p => p.HideAllFireEffects());
+            // The smoke pass's own cost: its depth copy and composite with nothing to draw.
+            Change("empty-pass", p => p.All(p.HideAllFireEffects(), p.WithLowResDebug(true, false, false)));
+            Change("smoke-0.125", p => p.WithSmokeScale(0.125f));
+            Change("no-depth-copy", p => p.WithLowResDebug(false, true, false));
+            Change("eye-0.8", p => p.WithEyeResolution(0.8f));
+        }
+        return list.ToArray();
+    }
+
+    System.Action HoldAt(Spot spot)
+    {
+        viewPoint = spot.eye;
+        viewTarget = spot.eye + Quaternion.Euler(0f, spot.yaw, 0f) * Vector3.forward;
+        viewPlaced = true;
+        Debug.Log("[QuestPerf] holding the view at walk spot " + spot.name + " " + viewPoint.ToString("F2") + ", heading " + spot.yaw.ToString("F0"));
+        return null;
+    }
 
     static readonly Step[] Steps =
     {
@@ -576,8 +641,10 @@ public sealed class QuestPerfProbe : MonoBehaviour
             return;
 
         var probe = host.AddComponent<QuestPerfProbe>();
-        probe.probe = mode == "probe" || mode == "house" || mode == "fire";
-        probe.steps = mode == "house" ? HouseSteps : mode == "fire" ? FireSteps : Steps;
+        probe.probe = mode == "probe" || mode == "house" || mode == "fire" || mode == "smoke";
+        probe.steps = mode == "house" ? HouseSteps : mode == "fire" ? FireSteps : mode == "smoke" ? SmokeSteps : Steps;
+        if (mode == "smoke")
+            QuestPerformanceSettings.SharpWithoutSmoke = false;
         probe.oldSettings = mode == "old";
         probe.walk = mode == "walk";
         Debug.Log("[QuestPerf] started, mode=" + mode + ", frame timing stats " + (FrameTimingManager.IsFeatureEnabled() ? "on" : "off"));
@@ -632,7 +699,7 @@ public sealed class QuestPerfProbe : MonoBehaviour
             string path = System.IO.Path.Combine(Application.persistentDataPath,
                 "questperf-walk-" + System.DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
             walkFile = new System.IO.StreamWriter(path) { AutoFlush = true };
-            walkFile.WriteLine("time,seconds,fps,missed,frames,longest_ms,cpu_main_ms,gpu_ms,smoke_share,x,y,z,yaw,render_scale,foveation");
+            walkFile.WriteLine("time,seconds,fps,missed,frames,longest_ms,cpu_main_ms,gpu_ms,smoke_share,x,y,z,yaw,render_scale,foveation,pitch");
             walkStart = Time.realtimeSinceStartup;
             Debug.Log("[QuestPerf] walk log: " + path);
         }
@@ -672,6 +739,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
         Camera camera = Camera.main;
         Vector3 head = camera != null ? camera.transform.position : Vector3.zero;
         float yaw = camera != null ? camera.transform.eulerAngles.y : 0f;
+        // Positive looks down.
+        float pitch = camera != null ? Mathf.DeltaAngle(0f, camera.transform.eulerAngles.x) : 0f;
         UniversalRenderPipelineAsset asset = UniversalRenderPipeline.asset;
         var c = System.Globalization.CultureInfo.InvariantCulture;
         walkFile.WriteLine(string.Join(",",
@@ -687,7 +756,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
             head.x.ToString("F2", c), head.y.ToString("F2", c), head.z.ToString("F2", c),
             yaw.ToString("F0", c),
             (asset != null ? asset.renderScale : 0f).ToString("F2", c),
-            foveation.ToString("F2", c)));
+            foveation.ToString("F2", c),
+            pitch.ToString("F0", c)));
 
         walkWindow = default;
         walkGpu = 0;
@@ -914,7 +984,8 @@ public sealed class QuestPerfProbe : MonoBehaviour
         }
 
         // Lighting the fire waits for the smoke to build before the next step.
-        float settle = steps[stepIndex % steps.Length].label == LightFireLabel ? FireBuildSeconds : SettleSeconds;
+        string label = steps[stepIndex % steps.Length].label;
+        float settle = label == LightFireLabel ? FireBuildSeconds : label == SmokeBuildsLabel ? SmokeBuildSeconds : SettleSeconds;
         if (now - stepStart >= settle)
             step.Add(delta, timings[0]);
         if (now - stepStart < settle + MeasureSeconds)

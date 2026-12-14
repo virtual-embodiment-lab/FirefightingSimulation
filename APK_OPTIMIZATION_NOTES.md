@@ -606,3 +606,30 @@ stove view is still GPU bound (22 ms, 42-43 FPS). Remaining: one late frame
 (25-27 ms) in two of the twelve fire steps, cause not looked at yet. The house
 run's setup line logged foveation=0.50 post=True at its start (basehouse1:
 1.00 and False); VrApi shows Fov=3 throughout both runs.
+
+### A free walk through Base with the heat fix (2026-12-13, `-e perf walk`)
+
+`-e perf walk` (commit 2fe8edf9) writes one CSV line a second to
+`/sdcard/Android/data/com.VirtualEmbodimentLab.questperf/files/` while someone
+walks with the cable out: logcat keeps only the last minute or so of a walk.
+Ignore the first second after a resume: its frame timing carries the pause.
+
+The user walked Base for 2.2 minutes with hand tracking (head at 1.3-1.5 m,
+4-18 m around the spawn), with the house fire burning; smoke or flames were
+drawn in every second of it. Before that the headset lay on the table at the
+spawn for 2.5 minutes.
+| part | seconds | missed frames | seconds with none missed | under 60 FPS | GPU over 13.9 ms | CPU main thread |
+|---|---|---|---|---|---|---|
+| on the table, at the spawn | 148 | 0.1 a second | 97% | 1 s | 0 s | 9.7 ms |
+| walking | 134 | 6.7 a second | 36% | 61 s | 59 s | 9-11 ms |
+
+The CPU kept up throughout; the missed frames all come from the GPU, which
+needed 13-22 ms (mean 13.9) while the view was full of smoke. With GPU time
+at 11-13 ms the walk ran at 66-67 FPS with under 2 missed a second; at 14-16
+ms, 58 FPS with 8-10; at 16-19 ms, 49-54 FPS with 12-23. The heaviest spots
+were 8-12 m from the spawn (GPU 16-22 ms); near the spawn it stayed at
+12-13 ms. Smoke and flames already draw at 0.25 resolution and the render
+scale was 1.0 with foveation 1.0, so the cost is the amount of smoke drawn,
+not the eye buffer size. SpaceWarp, which the 6.3 trial found smoother in the
+same scene, needs Unity 6.3, whose smoke looks different (being looked into).
+Log: questperf-walk-20261213-184738.csv, kept in the session notes folder.

@@ -633,3 +633,70 @@ scale was 1.0 with foveation 1.0, so the cost is the amount of smoke drawn,
 not the eye buffer size. SpaceWarp, which the 6.3 trial found smoother in the
 same scene, needs Unity 6.3, whose smoke looks different (being looked into).
 Log: questperf-walk-20261213-184738.csv, kept in the session notes folder.
+
+### Outside the house: the skyline, the truck and the street (2026-12-13/14)
+
+Walk 6 (questperf-walk-20261213-233956.csv, with the flame fade, flames at
+0.35 and the smoke thinning away from the fire's room) held a mean of 70 FPS
+inside the house (3 of 50 seconds under 60, GPU 10.5 ms) but 65 outside (11 of
+49 under 60, GPU 12.0 ms). Walking the front yard facing west (yaw 242-297)
+it fell to 39-49 FPS for 7 seconds with the GPU at 20-24 ms; out of the front
+door facing south, 44-49 FPS at 18-22 ms; facing east, 72 FPS at 10-12 ms.
+Drop the last minutes of that log: the headset lay on the floor (constant
+pose, y 0.57, a flat 20 FPS).
+
+What the view holds: ENVIRONMENT/Silhouettes, a 1.34M-triangle skyline 317 m
+and more from the house; ENVIRONMENT/Buildings (125k, from 22 m); the street's
+houses (Neighborhood/OneSideOfStreet and OtherSideOfStreet, 526k, from 11 m,
+most of it on renderers with their own colliders); and a Ford F250 pickup
+parked across the street (369k triangles, glTF materials, at x 0-2.6, z -8 to
+-15). None has LODs. Each depth copy of the low-res smoke draws all but the
+skyline again, and outside the flames at 0.35 had a copy of their own.
+
+`-e perf outside` (outside1.log, walk 6 plus the skyline baked), GPU ms:
+
+| spot | now | skyline as geometry | no street | no truck | one depth copy | no depth copy | foveation 0.5 | eye 1.2 | both |
+|---|---|---|---|---|---|---|---|---|---|
+| west (8.0, -2.3) yaw 277 | 16.2 | 16.6 | 11.0 | 12.0 | 13.5 | 12.0 | 16.2 | 17.7 | 18.9 |
+| southwest (11.6, -2.1) yaw 242 | 16.5 | 20.1 | 12.0 | 10.9 | 14.1 | 11.7 | 17.9 | 18.6 | 21.2 |
+| front door (2.0, -1.5) yaw 156 | 13.0 | 16.9 | 11.5 | 9.3 | 11.0 | 10.6 | 13.6 | 14.5 | 15.4 |
+| east (5.8, -1.6) yaw 89 | 10.6 | 10.9 | 10.3 | 10.9 | 9.6 | 10.8 | 10.6 | 11.0 | 11.6 |
+
+The skyline also looked wrong on the headset: dark blocks with faint,
+crawling windows. The camera's near plane is 0.01 m and its far plane 1000 m;
+with a 24-bit depth buffer that leaves depth steps of about 1 m at 400 m, so
+the window faces a few cm in front of the walls z-fight. An editor render
+(float depth) shows the windows, as does the bake below.
+
+Changes, in walk7.apk (installed; not measured yet: the room went dark at
+00:30 and the headset stopped tracking, "Images too dark", its boundary
+dialog holding the app):
+
+- FarSceneryBackdrop (new) renders the far scenery once at start-up into a
+  2048 mipmapped cubemap from the eye (near plane 75 m), sets it as the
+  Skybox/Cubemap material's `_Tex` and turns the 252 renderers off: 52 ms on
+  Quest 3. QuestPerformanceSettings' Bake Far Scenery.
+- Outside the house (IgnisSmokeDiffusion.InsideRoomsAt, the rooms' clip
+  boxes), the flames share the smoke's resolution and depth copy;
+  inside they keep 0.35.
+- Depth Copy Skip Roots: the truck, ENVIRONMENT/Buildings and the street's
+  collider-free renderers move to the FarScenery layer, which the depth copy
+  skips. Renderers with colliders stay, to keep physics. Smoke behind the
+  truck would now show over it; `-e perf outside` ends with a spot behind
+  the truck to check.
+- The viewer's in-smoke fog starts 0.3 m below the bottom of the smoke volumes
+  (Viewer Smoke Below Layer): with the layer banked to 1 m, the view clears
+  below 0.7 m and is fully hidden from 1.2 m. The visible layer is unchanged.
+
+The street's 526k triangles are mostly furniture inside the neighbors'
+houses: Gas_Stove x7 184k (26k each), Cloth 98k, bathtub 87k, BedPillows
+34k, sofa_2 33k; the generated walls (unnamed meshes, opaque Brown/Ivory
+Lit) are 46k. Most of it has colliders, so it stays in the depth copy.
+
+Ready to run with light (both modes are in walk7.apk): `-e perf outside`
+(each change against the old way, no furniture in the neighbors' houses,
+the truck's shadow from its body only, no sun shadows, and smoke over the
+truck) and `-e perf rooms` (in-smoke at
+1.65, 1.2, 0.9 and 0.7 m in five rooms). Writing `walk` to
+`perf-mode.txt` in the app's files folder starts a walk log on a launch from
+the app library, which passes no extras (not yet seen working).

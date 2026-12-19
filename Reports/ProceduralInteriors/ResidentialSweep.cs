@@ -24,7 +24,9 @@ public static class ResidentialSweep
         public List<string> messages = new();
         public List<Space> rooms = new();
         public List<Opening> doors = new();
-        public List<Burn> fires = new();
+        public List<Burn> fires = new(), cut = new();
+        public int eligible, early, escaped = -1, afterKitchen = -1;
+        public float partialFirst = -1;
     }
     [Serializable] class Space
     {
@@ -54,6 +56,7 @@ public static class ResidentialSweep
     }
     static readonly BindingFlags Flags = BindingFlags.NonPublic | BindingFlags.Instance;
     static readonly MethodInfo Check = typeof(ProceduralHouseChecks).GetMethod("CheckHouse", BindingFlags.NonPublic | BindingFlags.Static);
+    static readonly MethodInfo Residential = typeof(ProceduralHouseChecks).GetMethod("CheckResidential", BindingFlags.NonPublic | BindingFlags.Static);
     static string Label(GameObject item) => item.name.Replace("(Clone)", "");
     static Bounds Extent(GameObject go)
     {
@@ -92,7 +95,11 @@ public static class ResidentialSweep
                 Physics.SyncTransforms();
                 Collect(plan, g);
                 string signature = null;
-                try { signature = (string)Check.Invoke(null, new object[] {g, decor}); }
+                try
+                {
+                    signature = (string)Check.Invoke(null, new object[] {g, decor});
+                    Residential.Invoke(null, new object[] {g});
+                }
                 catch (Exception e) { plan.check = e.GetBaseException().Message; }
 
                 // Replay the accepted seed, including plans which initially needed a retry.
@@ -107,6 +114,9 @@ public static class ResidentialSweep
                         JsonUtility.ToJson(plan.rooms.ToArrayWrapper()) == JsonUtility.ToJson(replay.rooms.ToArrayWrapper()) &&
                         JsonUtility.ToJson(plan.doors.ToArrayWrapper()) == JsonUtility.ToJson(replay.doors.ToArrayWrapper()) &&
                         JsonUtility.ToJson(plan.fires.ToArrayWrapper()) == JsonUtility.ToJson(replay.fires.ToArrayWrapper()) &&
+                        JsonUtility.ToJson(plan.cut.ToArrayWrapper()) == JsonUtility.ToJson(replay.cut.ToArrayWrapper()) &&
+                        plan.early == replay.early && plan.partialFirst == replay.partialFirst &&
+                        plan.escaped == replay.escaped && plan.afterKitchen == replay.afterKitchen &&
                         plan.direction == replay.direction && plan.entryTile.SequenceEqual(replay.entryTile);
                 }
             }
@@ -178,5 +188,57 @@ public static class ResidentialSweep
             p.fires.Add(new Burn {name=Label(e.fire.gameObject),from=Find(e.spreadsFrom),room=Find(e.fire),
                 seconds=e.catchesAt,x=e.ignitionPoint.x,z=e.ignitionPoint.z});
         p.targets = p.fires.Count - 1;
+        if (!tl.UsesExposure || p.targets == 0) return;
+        var graph = tl.exposure;
+        p.eligible = graph.targets.Count - 1;
+        int[] zone = graph.targets.Select(t => Find(t.fire)).ToArray();
+
+        // Replay the same fuel graph under different interventions. Suppression
+        // takes effect between ticks, after every ignition in that tick.
+        void Scenario(float power, float stop, Action<FireExposure.Path,float> record)
+        {
+            var sim = new FireExposure.Simulation(graph);
+            sim.Observe(0, true, power);
+            Func<FireExposure.Path,float,bool> catchFire = (path,time) => { record(path,time); return true; };
+            while (sim.Seconds + FireExposure.Step <= graph.horizon)
+            {
+                if (sim.Seconds >= stop) sim.Observe(0, true, 0f);
+                sim.Advance(catchFire);
+            }
+        }
+        Scenario(1, p.fires[1].seconds - 1, (path,time) => p.early++);
+        Scenario(0.35f, float.PositiveInfinity, (path,time) => {
+            if (p.partialFirst < 0) p.partialFirst = time;
+        });
+        p.cut.Add(p.fires[0]);
+        Scenario(1, p.fires[1].seconds, (path,time) => {
+            var pt = tl.transform.TransformPoint(path.localContact);
+            p.cut.Add(new Burn { name=Label(graph.targets[path.to].fire.gameObject),
+                from=zone[path.from], room=zone[path.to], seconds=time, x=pt.x, z=pt.z });
+        });
+
+        // Knock down all active kitchen sources once, as soon as fire has escaped.
+        var outside = p.fires.FirstOrDefault(f => f.room != zone[0]);
+        if (outside == null) return;
+        var run = new FireExposure.Simulation(graph);
+        run.Observe(0, true, 1f);
+        p.escaped = p.afterKitchen = 0;
+        bool Count(FireExposure.Path path, float time)
+        {
+            if (zone[path.to] != zone[0])
+            {
+                if (time <= outside.seconds) p.escaped++;
+                else p.afterKitchen++;
+            }
+            return true;
+        }
+        Func<FireExposure.Path,float,bool> count = Count;
+        while (run.Seconds + FireExposure.Step <= graph.horizon && run.AnyBurning())
+        {
+            run.Advance(count);
+            if (run.Seconds != outside.seconds) continue;
+            for (int i = 0; i < zone.Length; i++)
+                if (zone[i] == zone[0] && run.HasCaught(i)) run.Observe(i, true, 0f);
+        }
     }
 }

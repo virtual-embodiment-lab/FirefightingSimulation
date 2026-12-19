@@ -7,23 +7,15 @@ using Room = RoomGeneration.RoomData;
 using Piece = InteriorLayout.Piece;
 using Fuel = InteriorLayout.Fuel;
 
-// Bake an ordinary FireSpreadTimeline into the house. No procedural search runs while the crew plays.
+// Select potential fuels, then bake the legal heat paths while the floor data is available.
 public static class ProceduralFire
 {
     private sealed class Leg
     {
         public InteriorLayout layout;
-        public Leg parent;
         public Vector3 doorway;
         public List<Piece> candidates;
         public readonly List<Piece> selected = new();
-        public FlammableObject entryFire;
-
-        public FlammableObject ClosestSource(Vector3 point)
-        {
-            var nearest = selected.OrderBy(p => p.bounds.SqrDistance(point)).FirstOrDefault();
-            return nearest != null ? nearest.instance.GetComponent<FlammableObject>() : entryFire;
-        }
     }
 
     internal static FireSpreadTimeline Build(GameObject house, List<InteriorLayout> layouts, RoomDecoration decor)
@@ -67,45 +59,34 @@ public static class ProceduralFire
         timeline.origin = MakeFire(origin.instance, origin.local, true);
         if (tagging != null) tagging.activeHazards.Add(origin.instance);
 
-        int index = 0;
         float first = Mathf.Max(1f, decor.firstSpreadSeconds);
         float last = Mathf.Max(first, decor.lastSpreadSeconds);
-        float TimeAt(int i) => Mathf.Lerp(first, last, i / (float)Mathf.Max(1, count - 1));
+        // Generated stages group fuels for the inspector. Paths determine when they ignite.
         foreach (var leg in legs)
         {
-            leg.entryFire = leg.parent == null ? timeline.origin : leg.parent.ClosestSource(leg.doorway);
             if (leg.selected.Count > 0)
             {
                 var room = leg.layout.room.RoomObject;
                 var stage = new FireSpreadTimeline.Stage($"{room.transform.parent.name} / {room.name}",
-                    TimeAt(index), TimeAt(index + leg.selected.Count - 1), 40f)
-                {
-                    enterFrom = leg.entryFire,
-                    throughDoorway = leg.parent != null,
-                    localDoorway = house.transform.InverseTransformPoint(leg.doorway)
-                };
+                    0, 0, 40f);
                 foreach (var piece in leg.selected)
                 {
                     stage.objects.Add(MakeFire(piece.instance, piece.local, false));
                     if (tagging != null) tagging.possibleHazards.Add(piece.instance);
                 }
                 timeline.stages.Add(stage);
-                index += leg.selected.Count;
             }
 
-            if (leg.parent == null && aboveRange)
+            if (leg.layout == originRoom && aboveRange)
             {
                 var wall = RangeWall(originRoom, origin);
-                var stage = new FireSpreadTimeline.Stage("Wall above the stove", TimeAt(index), TimeAt(index), 48f)
-                {
-                    enterFrom = timeline.origin
-                };
+                var stage = new FireSpreadTimeline.Stage("Wall above the stove", 0, 0, 48f);
                 stage.objects.Add(wall);
                 if (tagging != null) tagging.possibleHazards.Add(wall.gameObject);
                 timeline.stages.Add(stage);
-                index++;
             }
         }
+        timeline.exposure = FireTransfer.Bake(timeline, layouts, first, last);
         return timeline;
     }
 
@@ -122,7 +103,7 @@ public static class ProceduralFire
 
             // Keep the nearest fuel at the entrance, then reserve a slot for the largest piece.
             // Otherwise small objects beside the door can use up a bedroom's whole budget.
-            if (leg.parent != null && leg.candidates.Count > 2)
+            if (leg.layout != first && leg.candidates.Count > 2)
             {
                 var largest = leg.candidates.OrderByDescending(p => p.Width * p.Depth).First();
                 if (leg.candidates[0] != largest)
@@ -138,7 +119,7 @@ public static class ProceduralFire
             {
                 if (!byRoom.TryGetValue(link.room, out var next) || !visited.Add(link.room)) continue;
                 var doorway = (next.Point(link.exit) + next.Point(link.entry)) / 2 + Vector3.up * 0.65f;
-                legs.Add(new Leg { layout = next, parent = leg, doorway = doorway });
+                legs.Add(new Leg { layout = next, doorway = doorway });
             }
         }
         return legs;

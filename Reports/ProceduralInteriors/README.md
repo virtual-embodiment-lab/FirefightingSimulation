@@ -1,6 +1,6 @@
 # Residential floor plan audit before the fixes
 
-[Read the retest](retest/README.md) · [Compare the same inputs](explorer.html)
+[Latest layout and fire tests](exposure/README.md) · [Read the retest](retest/README.md) · [Compare the same inputs](explorer.html)
 
 **100 houses · 150 floor views · Unity 6000.0.66f1 · Revision `9a5f811b`**
 

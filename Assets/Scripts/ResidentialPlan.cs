@@ -32,7 +32,7 @@ internal sealed class FloorPlan
 
 // A hall or shared living space serves both wings. Bedrooms and bathrooms
 // have independent access, and the stair landings connect only to common rooms.
-internal sealed class ResidentialPlan
+internal sealed partial class ResidentialPlan
 {
     internal readonly List<FloorPlan> floors = new();
     internal readonly Tiles outline = new();
@@ -64,7 +64,7 @@ internal sealed class ResidentialPlan
             g.breakMinimumMainSpaceSize || g.breakMinimumBedroomSpaceSize || g.breakHallwayWidth) return null;
 
         bool hall = g.generateHallways && Random.value < g.hallwayChance;
-        int span = hall ? Mathf.Max(1, g.hallwayWidth) : 4;
+        int span = hall ? Mathf.Max(1, g.hallwayWidth) : g.numberOfFloors == 1 && g.numberOfRooms == 6 ? 3 : 4;
         const int side = 4;
         int stairWidth = g.numberOfFloors == 2 ? 2 : 0;
         int minWidth = side * 2 + span + stairWidth;
@@ -74,13 +74,20 @@ internal sealed class ResidentialPlan
             g.maxRoomWidth < side || g.maxRoomLength < side) return null;
 
         var plan = new ResidentialPlan();
-        int passage = hall ? span : 2;
-        if (g.numberOfRooms == 6 && passage <= 3 && g.maxHouseWidth >= stairWidth + 13 && g.maxHouseLength >= 10 + passage &&
-            g.maxRoomWidth >= 6 && g.maxRoomLength >= 6 && Coin())
+        int passage = hall ? span : 1;
+        bool sixRooms = g.numberOfRooms == 6 && passage <= 3 && g.maxRoomWidth >= 6 && g.maxRoomLength >= 6;
+        // Keep the stair flight off the dining-room window in deeper plans.
+        if (stairWidth > 0 && g.numberOfRooms >= 7 && passage <= 3 &&
+            g.maxHouseWidth >= stairWidth + 17 && g.maxRoomWidth >= 6 && g.maxRoomLength >= 6)
+            plan.BuildFrontAndBack(g, hall, passage, stairLength);
+        else if (sixRooms && g.maxHouseWidth >= stairWidth + 14 && g.maxHouseLength >= 14 && Random.value < 0.74f)
+            plan.BuildCourt(g, hall, stairLength);
+        else if (sixRooms && g.maxHouseWidth >= stairWidth + 13 && g.maxHouseLength >= 10 + passage &&
+                 (stairWidth > 0 || Coin()))
             plan.BuildFrontAndBack(g, hall, passage, stairLength);
         else
             plan.BuildSideBySide(g, hall, span, side, minLength, stairLength);
-        plan.facing = plan.transpose ? "W" : "S";
+        plan.facing ??= plan.transpose ? "W" : "S";
         foreach (var room in plan.floors[0].rooms) plan.outline.UnionWith(room);
         return plan;
     }
@@ -91,19 +98,24 @@ internal sealed class ResidentialPlan
     {
         bool upstairs = g.numberOfFloors == 2;
         int start = upstairs ? 2 : 0;
-        width = Random.Range(start + 13, Mathf.Min(g.maxHouseWidth, start + 15) + 1);
-        int depth = Random.Range(5, 7);
+        bool extraBedroom = g.numberOfRooms >= 7;
+        bool utility = g.numberOfRooms >= 8;
+        int minWidth = start + (utility ? 17 : extraBedroom ? 16 : 13);
+        width = Random.Range(minWidth, Mathf.Min(g.maxHouseWidth, minWidth + (extraBedroom ? 1 : 2)) + 1);
+        int frontEnd = width - (utility ? 3 : 0);
+        int backEnd = width - (extraBedroom ? 4 : 0);
+        int depth = hall ? Random.Range(5, 7) : 5;
         int back = depth + passage;
         int length = Random.Range(back + 4, Mathf.Min(g.maxHouseLength, back + 5) + 1);
         mirror = Coin();
         transpose = !upstairs && width <= g.maxHouseLength && length <= g.maxHouseWidth && Coin();
         int stairStart = upstairs ? Random.Range(Mathf.Max(0, back - stairLength + 1),
             Mathf.Min(depth, length - stairLength + 1)) : 0;
-        int first = start + Random.Range(5, Mathf.Min(6, width - start - 8) + 1);
-        int last = width - Mathf.Min(5, width - first - 4);
-        int bath = start + (width - start - 3) / 2;
+        int first = start + (hall ? Random.Range(5, Mathf.Min(6, frontEnd - start - 8) + 1) : 5);
+        int last = frontEnd - Mathf.Min(6, frontEnd - first - 4);
+        int bath = start + (backEnd - start - 3) / 2;
         int steps = Random.Range(g.minComplexity, g.maxComplexity + 1) - 1;
-        int bathEnd = steps > 0 ? back + 3 : length;
+        int bathEnd = upstairs ? length : steps > 0 ? back + 3 : length;
         int kitchenStart = steps > 1 && depth > 5 ? 1 : 0;
         int bedEnd = steps > 2 && length > back + 4 ? length - 1 : length;
         // The top door must still meet the loft when its rear wall is recessed.
@@ -123,18 +135,22 @@ internal sealed class ResidentialPlan
                 return room;
             }
             // Preserve plumbing and the stair opening even when redistributing the upper floor.
-            if (upper && !g.identicalFloors) first = last - 3;
+            if (upper && !g.identicalFloors) first = hall ? last - 3 : start + 4;
             var lounge = Rect(!upper ? "Living Room" : !hall ? "Family Room" : Coin() ? "Bedroom" : "Study",
                               start, 0, first, depth);
             var center = Rect(upper ? "Laundry" : "Dining Room", first, 0, last, depth);
-            var end = Rect(upper ? "Bedroom" : "Kitchen", last, kitchenStart, width, depth);
+            var end = Rect(upper ? "Bedroom" : "Kitchen", last, kitchenStart, frontEnd, depth);
             var route = hall ? floor.Add("Hallway") : lounge;
             for (int y = depth; y < back; y++)
                 for (int x = start; x < width; x++) route.Add(Tile(x, y));
             var far = Rect(upper ? "Loft" : upstairs && Coin() ? "Study" : "Bedroom",
                            start, back, bath, bedEnd);
             var wc = Rect("Bathroom", bath, back, bath + 3, bathEnd);
-            var bed = Rect(upper || !upstairs ? "Master Bedroom" : "Bedroom", bath + 3, back, width, length);
+            var bed = Rect(upper || !upstairs ? "Master Bedroom" : "Bedroom", bath + 3, back, backEnd, length);
+            if (extraBedroom)
+                Open(floor, route, Rect(upper ? "Study" : "Bedroom", backEnd, back, width, length));
+            if (utility)
+                Open(floor, route, Rect(upper ? "Bathroom" : "Laundry", frontEnd, 0, width, depth));
             if (hall) Open(floor, route, lounge);
             Open(floor, route, far);
             Open(floor, route, wc);
@@ -155,6 +171,7 @@ internal sealed class ResidentialPlan
         bool upstairs = g.numberOfFloors == 2;
         int stairWidth = upstairs ? 2 : 0;
         int maxLength = upstairs ? Mathf.Min(minLength + 1, stairLength + 6) : minLength + 2;
+        if (!hall && span == 3) maxLength = Mathf.Min(maxLength, 13);
         int length = Random.Range(minLength, Mathf.Min(g.maxHouseLength, maxLength) + 1);
         int spare = g.maxHouseWidth - span - 2 * side - stairWidth;
         // Leave enough width for a dining group and a counter beside the door swing.

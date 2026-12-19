@@ -13,6 +13,7 @@ public static class ProceduralHouseChecks
     public static void Run()
     {
         if (!Application.isBatchMode) throw new InvalidOperationException("Use a fresh batch-mode editor.");
+        CheckExposure();
         EditorSceneManager.OpenScene("Assets/Scenes/Scenarios/Base.unity");
         var generator = GameObject.Find("RoomGenerator").GetComponent<RoomGeneration>();
         var decor = generator.GetComponent<RoomDecoration>();
@@ -108,29 +109,90 @@ public static class ProceduralHouseChecks
         Debug.Log("[ProceduralHouseChecks] Residential matrix passed.");
     }
 
+    private static void CheckExposure()
+    {
+        // 0 feeds two branches. 3 is reachable only via 1, 4 only via 2,
+        // 5 can be heated by either, and 6 is beyond 3.
+        var graph = new FireExposure { earliest = 1f, horizon = 180f };
+        for (int i = 0; i < 7; i++)
+            graph.targets.Add(new FireExposure.Target { duration = 150f });
+        void Link(int from, int to, float transfer) =>
+            graph.paths.Add(new FireExposure.Path { from = from, to = to, transfer = transfer });
+        Link(0, 1, 0.16f);
+        Link(0, 2, 0.16f);
+        Link(1, 3, 0.05f);
+        Link(2, 4, 0.05f);
+        Link(1, 5, 0.05f);
+        Link(2, 5, 0.05f);
+        Link(3, 6, 0.05f);
+
+        FireExposure.Simulation Start(float strength)
+        {
+            var run = new FireExposure.Simulation(graph);
+            run.Observe(0, true, strength);
+            return run;
+        }
+        void Until(FireExposure.Simulation run, float time)
+        {
+            while (run.Seconds < time) run.Advance((path, seconds) => true);
+        }
+
+        var cut = Start(1);
+        Until(cut, 18);
+        Require(cut.HasCaught(1) && cut.HasCaught(2) && cut.Heat(3) > 0 && !cut.HasCaught(3),
+            "Did not preheat both branches independently");
+        cut.Observe(1, true, 0);
+        Until(cut, 90);
+        Require(!cut.HasCaught(3) && !cut.HasCaught(6) && cut.Heat(3) == 0,
+            "A severed branch lit or retained heat indefinitely");
+        Require(cut.HasCaught(4) && cut.HasCaught(5), "Suppression stopped an independent or alternate path");
+
+        var late = Start(1);
+        Until(late, 40);
+        Require(late.HasCaught(3) && !late.HasCaught(6), "Expected a burning downstream source");
+        late.Observe(0, true, 0);
+        late.Observe(1, true, 0);
+        Until(late, 90);
+        Require(late.HasCaught(6), "Suppressing an ancestor cancelled a downstream fire");
+
+        var weak = Start(0.25f);
+        Until(weak, 18);
+        Require(!weak.HasCaught(1) && weak.Heat(1) > 0, "Partial suppression did not delay spread");
+        weak.Observe(0, true, 0);
+        Until(weak, 150);
+        Require(!weak.HasCaught(1) && !weak.AnyBurning(), "Elapsed time alone ignited a cold target");
+
+        graph.targets[0] = new FireExposure.Target { duration = 4f };
+        var exhausted = Start(1);
+        Until(exhausted, 150);
+        Require(!exhausted.HasCaught(1), "A burned-out source kept supplying heat");
+    }
+
     private static string CheckHouse(RoomGeneration generator, RoomDecoration decor)
     {
         var house = generator.houseParent;
         Require(house != null, $"Failed to generate seed {generator.currentSeed}");
+        Require(house.GetComponentsInChildren<TouchDoor>().Length == 1, $"Missing or duplicate entrance on {generator.currentSeed}");
         var timeline = house.GetComponent<FireSpreadTimeline>();
         Require(timeline != null && timeline.origin != null, "No ignition source");
         var schedule = timeline.BuildSchedule();
         var fires = house.GetComponentsInChildren<FlammableObject>();
         Require(fires.Count(f => f.setThisOnFireOnStart) == 1 && timeline.origin.setThisOnFireOnStart, "Extra starter");
-        Require(schedule.Count > 0 && schedule.Count <= decor.maxFireTargets && fires.Length == schedule.Count + 1,
-                "Unscheduled fire or target limit exceeded");
+        Require(timeline.UsesExposure && timeline.exposure.targets.Count == fires.Length &&
+                fires.Length - 1 <= decor.maxFireTargets && schedule.Count <= fires.Length - 1,
+                "Unregistered fire or target limit exceeded");
         Require(decor.hazardTagging.activeHazards.Single() == timeline.origin.gameObject &&
-                decor.hazardTagging.possibleHazards.Count == schedule.Count, "Stale hazard lists");
-        Require(Mathf.Approximately(schedule[0].catchesAt, decor.firstSpreadSeconds) &&
-                Mathf.Approximately(schedule.Last().catchesAt, decor.lastSpreadSeconds), "Unexpected time range");
+                decor.hazardTagging.possibleHazards.Count == fires.Length - 1, "Stale hazard lists");
+        Require(schedule.Count > 0 && schedule[0].catchesAt >= decor.firstSpreadSeconds &&
+                schedule.Last().catchesAt <= decor.lastSpreadSeconds, "Unexpected ignition window");
         var reached = new HashSet<FlammableObject> { timeline.origin };
         float last = 0;
         foreach (var entry in schedule)
         {
-            Require(entry.catchesAt > last && reached.Contains(entry.spreadsFrom) && reached.Add(entry.fire),
+            Require(entry.catchesAt >= last && reached.Contains(entry.spreadsFrom) && reached.Add(entry.fire),
                     "Repeated, out-of-order or unreachable fire");
             if (entry.spreadsFrom.transform.parent != entry.fire.transform.parent)
-                Require(timeline.stages[entry.stage].throughDoorway, "Room transition bypasses door");
+                Require(entry.openings > 0, "Room transition bypasses door");
             last = entry.catchesAt;
         }
         foreach (var fire in fires)
@@ -176,6 +238,9 @@ public static class ProceduralHouseChecks
     {
         var rooms = generator.allGeneratedRooms;
         var common = rooms.Single(r => r.RoomType == "Living Room");
+        Require(rooms.Where(r => r.RoomType is "Living Room" or "Dining Room" or "Family Room")
+                .All(r => r.RoomObject.transform.Cast<Transform>().Any(t => t.name.Contains("Window"))),
+                $"Shared room missing a window on {generator.currentSeed}");
         var kitchen = rooms.Single(r => r.RoomType == "Kitchen");
         Require(rooms.Count(r => r.RoomType == "Master Bedroom") == 1, "Expected one primary bedroom");
         Require(rooms.Where(r => r.RoomType == "Bathroom").Select(r => r.RoomObject.transform.parent)

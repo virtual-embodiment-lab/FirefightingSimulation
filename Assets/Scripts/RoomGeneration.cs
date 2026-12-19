@@ -2904,7 +2904,10 @@ public class RoomGeneration : MonoBehaviour
         switch (roomType)
         {
             case "Family Room":
-            case "Living Room": targetWindowCount = Random.Range(2, 4); break; // 2 to 3 windows
+            case "Living Room":
+                // Retain a solid wall for seating and a TV in compact corner rooms.
+                targetWindowCount = Mathf.Min(Random.Range(2, 4), roomTiles.Count <= 16 ? 1 : 3);
+                break;
             case "Master Bedroom": targetWindowCount = Random.Range(1, 3); break; // 1 to 2 windows
             case "Loft":
             case "Study":

@@ -15,8 +15,17 @@ public class FireSpreadTimelineEditor : Editor
 
     public override void OnInspectorGUI()
     {
-        DrawDefaultInspector();
         FireSpreadTimeline timeline = (FireSpreadTimeline)target;
+        if (timeline.UsesExposure)
+        {
+            serializedObject.Update();
+            using (new EditorGUI.DisabledScope(true))
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("origin"));
+            DrawPropertiesExcluding(serializedObject, "m_Script", "origin", "stages");
+            serializedObject.ApplyModifiedProperties();
+            EditorGUILayout.HelpBox("Heat builds along open routes. Cooling or losing a source can delay or prevent ignition. Established fires keep burning independently.", MessageType.Info);
+        }
+        else DrawDefaultInspector();
 
         EditorGUILayout.Space();
 
@@ -34,9 +43,9 @@ public class FireSpreadTimelineEditor : Editor
 
             EditorGUILayout.HelpBox("Skipping moves only this player's clock. Objects owned by another player still wait for theirs.", MessageType.None);
         }
-        else if (timeline.TryGetComponent(out HouseLayoutData data) && data.generatedTimeline == timeline)
+        else if (timeline.UsesExposure || timeline.TryGetComponent(out HouseLayoutData data) && data.generatedTimeline == timeline)
         {
-            EditorGUILayout.HelpBox("This route follows the generated doors and stairs. Regenerating the interior replaces manual edits to the schedule.", MessageType.Info);
+            EditorGUILayout.HelpBox("Regenerate the interior to rebuild the fire paths through doors and stairs.", MessageType.Info);
         }
         else
         {
@@ -62,12 +71,15 @@ public class FireSpreadTimelineEditor : Editor
         }
 
         EditorGUILayout.Space();
-        showSchedule = EditorGUILayout.Foldout(showSchedule, "Schedule (time after the origin catches)", true);
+        showSchedule = EditorGUILayout.Foldout(showSchedule, timeline.UsesExposure ? "Forecast without intervention" : "Schedule (time after the origin catches)", true);
         if (!showSchedule)
             return;
 
         int stage = -1;
-        foreach (FireSpreadTimeline.ScheduledFire entry in timeline.BuildSchedule())
+        var schedule = timeline.BuildSchedule();
+        if (timeline.UsesExposure)
+            EditorGUILayout.LabelField($"Expected ignitions     {schedule.Count} of {timeline.exposure.targets.Count - 1} potential targets");
+        foreach (FireSpreadTimeline.ScheduledFire entry in schedule)
         {
             if (entry.stage != stage)
             {

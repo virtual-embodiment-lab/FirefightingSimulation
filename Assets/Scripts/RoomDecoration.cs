@@ -25,11 +25,13 @@ public class RoomDecoration : MonoBehaviour
     [Min(0)] public int maxLooseItems = 10;
 
     [Header("Generated Fire Scenario")]
-    [Tooltip("Plan one timed fire through connected rooms. Disable to use the original Hazard Tagging workflow.")]
+    [Tooltip("Bake heat paths through connected rooms. Disable to use the original Hazard Tagging workflow.")]
     public bool generateFireSpread = true;
-    [Tooltip("Maximum number of scheduled fires in addition to the origin.")]
+    [Tooltip("Maximum number of potential fuel targets in addition to the origin.")]
     [Range(1, 60)] public int maxFireTargets = 25;
+    [Tooltip("Earliest possible secondary ignition. Each target must also receive enough heat.")]
     [Min(1)] public float firstSpreadSeconds = 15;
+    [Tooltip("Stop evaluating new ignitions after this many seconds. Existing fires keep burning.")]
     [Min(1)] public float lastSpreadSeconds = 600;
 
     [Header("Prefabs for Decor")]
@@ -377,7 +379,8 @@ public class RoomDecoration : MonoBehaviour
         var prep = layout.Wall(counterPrefab, Fuel.Counter, near: range)
                    ?? layout.Wall(counterPrefab, Fuel.Counter, 0.84f, near: range)
                    ?? layout.Wall(extras.desk, Fuel.Counter, near: range)
-                   ?? layout.Wall(extras.desk, Fuel.Counter, 0.85f, near: range);
+                   ?? layout.Wall(extras.desk, Fuel.Counter, 0.85f, near: range)
+                   ?? layout.Center(extras.desk, Fuel.Counter, scale: 0.85f);
         layout.On(prep, extras.toaster, -0.31f, -0.17f, fuel: Fuel.Electrical);
         layout.On(prep, extras.container, 0, 0.16f, 1.5f, Fuel.Clutter, -12);
         if (Extra()) layout.On(prep, extras.towel, 0.3f, 0.1f, fuel: Fuel.Clutter);

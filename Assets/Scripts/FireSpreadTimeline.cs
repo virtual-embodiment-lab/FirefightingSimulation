@@ -3,19 +3,9 @@ using Ignis;
 using UnityEngine;
 
 /// <summary>
-/// Spreads a scenario's fire on a set timeline, outward from the fire it starts on.
-///
-/// The clock starts when the origin fire first burns and only runs while some fire in this timeline is
-/// still burning, so a fire the crew has put out stops spreading. Each stage lists the objects it reaches.
-/// Inside a stage the objects catch one after another, nearest to the fire first, spaced evenly between
-/// the stage's two times. Each one catches on the side the fire reaches first, and its flames then take
-/// the stage's burnAcrossSeconds to cover it.
-///
-/// Until its time comes an object cannot be lit by Ignis' own spread, so neighbours of a burning object
-/// do not catch early from its flame triggers.
-///
-/// Networking: every client runs the same clock over the same scene, and each object is lit only by the
-/// client that owns its NetworkedFireState, which then shares the fire with everyone else.
+/// Generated fires receive heat through baked paths between fuel sites. Authored
+/// timelines retain their stage times and require the specified source to be live.
+/// Only the owning NetworkedFireState can commit an ignition.
 /// </summary>
 public class FireSpreadTimeline : MonoBehaviour
 {
@@ -65,6 +55,8 @@ public class FireSpreadTimeline : MonoBehaviour
         public float catchesAt;
         public FlammableObject spreadsFrom;
         public Vector3 ignitionPoint;   // World space, on the side facing spreadsFrom
+        public int openings;
+        public Vector3 lastDoor;
         public float spreadDistance;    // Metres from ignitionPoint to the far side of the object
     }
 
@@ -72,6 +64,13 @@ public class FireSpreadTimeline : MonoBehaviour
     public FlammableObject origin;
 
     public List<Stage> stages = DefaultStages();
+    [HideInInspector] public FireExposure exposure;
+    public bool UsesExposure => exposure != null && exposure.targets.Count > 0;
+    private FireExposure.Simulation simulation;
+    private System.Func<FireExposure.Path, float, bool> igniteFromPath;
+    private float skipped;
+
+    public float TargetHeat(int index) => simulation?.Heat(index) ?? 0f;
 
     [Tooltip("Log each object as it catches, with the time since the origin fire started.")]
     public bool logSpread = true;
@@ -94,6 +93,7 @@ public class FireSpreadTimeline : MonoBehaviour
         public NetworkedFireState network;
         public float profileIgnitionTime;
         public bool caught;
+        public FireProfileController profile;
     }
 
     private readonly List<Pending> pending = new List<Pending>();
@@ -129,6 +129,26 @@ public class FireSpreadTimeline : MonoBehaviour
 
         originNetwork = origin.GetComponent<NetworkedFireState>();
 
+        if (UsesExposure)
+        {
+            simulation = new FireExposure.Simulation(exposure);
+            igniteFromPath = IgniteFromPath;
+            foreach (var target in exposure.targets)
+            {
+                var fire = target.fire;
+                var item = new Pending { entry = new ScheduledFire { fire = fire, stage = target.stage } };
+                pending.Add(item);
+                if (fire == null) continue;
+                item.network = fire.GetComponent<NetworkedFireState>();
+                item.profile = fire.GetComponent<FireProfileController>();
+                item.profileIgnitionTime = fire.ignitionTime;
+                if (fire == origin) continue;
+                fire.burnOutStart_s = target.duration;
+                fire.ignitionTime = HeldIgnitionTime;
+            }
+            return;
+        }
+
         // FireProfileController applies its profile in Awake, so these overrides land after it on every client.
         foreach (ScheduledFire entry in BuildSchedule())
         {
@@ -150,6 +170,12 @@ public class FireSpreadTimeline : MonoBehaviour
 
     private void Update()
     {
+        if (simulation != null)
+        {
+            UpdateExposure();
+            return;
+        }
+
         if (!started)
         {
             if (!IsBurning(origin, originNetwork))
@@ -186,26 +212,105 @@ public class FireSpreadTimeline : MonoBehaviour
             if (!NetworkedFireState.LocalClientMayAffectFire(item.entry.fire))
                 continue;
 
-            Ignite(item);
+            var source = item.entry.spreadsFrom;
+            if (source != null && IsBurning(source, source.GetComponent<NetworkedFireState>()))
+                Ignite(item);
         }
     }
 
-    /// <summary>For testing in the editor: moves this client's clock forward.</summary>
-    public void SkipAhead(float seconds)
+    // Suppression shrinks a source's output before it is fully out. Use the
+    // same radius threshold as Ignis and the replicated profile temperature.
+    private static float SourcePower(Pending item)
     {
-        if (started)
-            elapsed += seconds;
+        var fire = item.entry.fire;
+        if (!IsBurning(fire, item.network)) return 0;
+        float threshold = fire.GetObjectApproxSize() * fire.fullExtinguishToughness * 0.5f;
+        float remaining = threshold > 0 ? 1f - Mathf.Clamp01(fire.GetPutOutRadius() / threshold) : 1f;
+        if (item.profile != null && item.profile.maxTemperature > 0)
+            remaining *= Mathf.Clamp01(item.profile.currentTemperature / item.profile.maxTemperature);
+        return remaining;
     }
 
-    /// <summary>
-    /// Works out when and where each object catches. It depends only on the scene, so every client gets
-    /// the same answer. The inspector uses it to preview the timeline.
-    /// </summary>
+    private void UpdateExposure()
+    {
+        float advance = Time.deltaTime + skipped;
+        skipped = 0;
+        for (int i = 0; i < pending.Count; i++)
+        {
+            var item = pending[i];
+            var fire = item.entry.fire;
+            bool caught = fire != null && HasCaught(item);
+            simulation.Observe(i, caught, caught ? SourcePower(item) : 0f, caught ? fire.onFireTimer : 0f);
+        }
+        if (!simulation.AnyBurning())
+        {
+            simulation.Cool(advance);
+            return;
+        }
+        if (!started)
+        {
+            // Joining a running scenario must not replay an unsuppressed past.
+            started = true;
+            elapsed = SecondsOriginHasBurned();
+            simulation.SynchronizeClock(elapsed);
+        }
+        elapsed += advance;
+        while (simulation.Seconds + FireExposure.Step <= Mathf.Min(elapsed, exposure.horizon))
+            simulation.Advance(igniteFromPath);
+    }
+
+    private bool IgniteFromPath(FireExposure.Path path, float time)
+    {
+        var item = pending[path.to];
+        var fire = item.entry.fire;
+        if (fire == null || !fire.isActiveAndEnabled || !NetworkedFireState.LocalClientMayAffectFire(fire))
+            return false;
+        if (HasCaught(item)) return false;
+        item.entry = FromPath(path, time);
+        fire.fireCrawlSpeed = item.entry.spreadDistance / Mathf.Max(1f, stages[item.entry.stage].burnAcrossSeconds);
+        fire.maxSpread = Mathf.Max(fire.maxSpread, item.entry.spreadDistance + 0.5f);
+        Ignite(item);
+        return item.caught;
+    }
+
+    private ScheduledFire FromPath(FireExposure.Path path, float time)
+    {
+        var target = exposure.targets[path.to];
+        var contact = transform.TransformPoint(path.localContact);
+        return new ScheduledFire
+        {
+            fire = target.fire, stage = target.stage, catchesAt = time,
+            spreadsFrom = exposure.targets[path.from].fire, ignitionPoint = contact,
+            openings = path.openings, lastDoor = transform.TransformPoint(path.localDoorway),
+            spreadDistance = FarthestCorner(FireParts(target.fire), contact)
+        };
+    }
+
+    /// <summary>Fast-forward the same heat steps, including cooling and source burnout.</summary>
+    public void SkipAhead(float seconds)
+    {
+        if (!started || seconds <= 0 || !float.IsFinite(seconds)) return;
+        if (simulation != null) skipped += seconds;
+        else elapsed += seconds;
+    }
+
+    /// <summary>The generated preview assumes no intervention. In play the actual
+    /// source and time can change, and an eligible target may never catch.</summary>
     public List<ScheduledFire> BuildSchedule()
     {
         List<ScheduledFire> schedule = new List<ScheduledFire>();
         if (origin == null)
             return schedule;
+
+        if (UsesExposure)
+        {
+            exposure.Forecast((path, time) =>
+            {
+                if (exposure.targets[path.to].fire != null && exposure.targets[path.from].fire != null)
+                    schedule.Add(FromPath(path, time));
+            });
+            return schedule;
+        }
 
         List<FlammableObject> reached = new List<FlammableObject> { origin };
         Dictionary<FlammableObject, List<Bounds>> parts = new Dictionary<FlammableObject, List<Bounds>>
@@ -322,12 +427,12 @@ public class FireSpreadTimeline : MonoBehaviour
     {
         item.caught = true;
         item.entry.fire.ignitionTime = item.profileIgnitionTime;
-        Log($"{item.entry.fire.name} {how} ({stages[item.entry.stage].name}).");
+        Log($"{item.entry.fire.name} {how} ({stages[item.entry.stage].name}).", simulation != null ? item.entry.catchesAt : elapsed);
     }
 
     private static bool HasCaught(Pending item)
     {
-        if (item.network != null && item.network.TryGetLifecycleSnapshot(out NetworkedFireState.FireLifecycleSnapshot snapshot))
+        if (item.network != null && !item.network.IsAuthority && item.network.TryGetLifecycleSnapshot(out NetworkedFireState.FireLifecycleSnapshot snapshot))
             return snapshot.IsBurning || snapshot.IsExtinguished || snapshot.IsBurnedOut;
 
         FlammableObject fire = item.entry.fire;
@@ -351,10 +456,10 @@ public class FireSpreadTimeline : MonoBehaviour
     // Ignis keeps a put-out fire marked onFire while its flames fade, so a put-out fire is checked for separately.
     private static bool IsBurning(FlammableObject fire, NetworkedFireState network)
     {
-        if (fire == null)
+        if (fire == null || !fire.isActiveAndEnabled)
             return false;
 
-        if (network != null && network.TryGetLifecycleSnapshot(out NetworkedFireState.FireLifecycleSnapshot snapshot))
+        if (network != null && !network.IsAuthority && network.TryGetLifecycleSnapshot(out NetworkedFireState.FireLifecycleSnapshot snapshot))
             return snapshot.IsBurning && !snapshot.IsExtinguished && !snapshot.IsBurnedOut;
 
         return fire.onFire && !fire.IsExtinguished() && !fire.hasBurnedOut();
@@ -374,10 +479,10 @@ public class FireSpreadTimeline : MonoBehaviour
         return 0f;
     }
 
-    private void Log(string message)
+    private void Log(string message, float? time = null)
     {
         if (logSpread)
-            Debug.Log($"[FireSpread] {FormatTime(elapsed)} {message}", this);
+            Debug.Log($"[FireSpread] {FormatTime(time ?? elapsed)} {message}", this);
     }
 
     /// <summary>World-space boxes of the colliders Ignis burns on this object.</summary>
@@ -401,7 +506,7 @@ public class FireSpreadTimeline : MonoBehaviour
         return result;
     }
 
-    private static Bounds WorldBounds(BoxCollider box)
+    internal static Bounds WorldBounds(BoxCollider box)
     {
         Transform t = box.transform;
         Vector3 half = box.size * 0.5f;
@@ -506,9 +611,9 @@ public class FireSpreadTimeline : MonoBehaviour
             Vector3 from = fromParts.Count > 0 ? fromParts[0].center : entry.spreadsFrom.transform.position;
 
             Gizmos.color = Color.Lerp(Color.yellow, Color.red, entry.stage / Mathf.Max(1f, stages.Count - 1f));
-            if (entry.stage != previousStage && stages[entry.stage].throughDoorway)
+            if (UsesExposure ? entry.openings > 0 : entry.stage != previousStage && stages[entry.stage].throughDoorway)
             {
-                Vector3 door = transform.TransformPoint(stages[entry.stage].localDoorway);
+                Vector3 door = UsesExposure ? entry.lastDoor : transform.TransformPoint(stages[entry.stage].localDoorway);
                 Gizmos.DrawLine(from, door);
                 from = door;
             }

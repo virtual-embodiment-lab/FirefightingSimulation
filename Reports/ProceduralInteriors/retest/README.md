@@ -1,6 +1,6 @@
 # Residential layout retest
 
-[Compare the same inputs in the interactive viewer](../explorer.html) · [Revised measurements](results.csv) · [Original measurements](../results.csv) · [Original audit](../README.md)
+[Latest layout and fire tests](../exposure/README.md) · [Compare the same inputs in the interactive viewer](../explorer.html#revised) · [Revised measurements](results.csv) · [Original measurements](../results.csv) · [Original audit](../README.md)
 
 All **100 original inputs** built on the first attempt in Unity 6000.0.66f1. Rebuilding each house reproduced its room tiles, furniture, windows, connections, entrance and fire schedule. The most visible improvement is access. Bedrooms and bathrooms no longer serve as the only passage to another bedroom, the kitchen, dining room or stairs.
 

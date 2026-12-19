@@ -1,5 +1,6 @@
-"""Analyze the Unity sweep. Use --baseline only for data from 9a5f811b."""
+"""Analyze the Unity sweep. Use --exposure for current data, --baseline for 9a5f811b, or no flag for 945b89ec."""
 import csv
+import itertools
 import json
 import statistics
 import sys
@@ -84,11 +85,61 @@ def measure(p):
         burn_rooms=len({f["room"] for f in fires}))
 
 
-def analyze(path, baseline=False):
+def floor_pattern(plan, level, labelled):
+    """Canonical door graph. Ignore room order, wall lengths and duplicate door tiles."""
+    rooms = [i for i, room in enumerate(plan["rooms"]) if room["level"] == level]
+    edges = {tuple(sorted((e["a"], e["b"]))) for e in plan["doors"] if e["a"] in rooms and e["b"] in rooms}
+
+    def label(i):
+        name = plan["rooms"][i]["type"].replace("Master Bedroom", "Bedroom")
+        return name if labelled else "", sum(i in edge for edge in edges)
+
+    ordered = sorted(rooms, key=label)
+    # Only rooms of equal type and degree need to trade places.
+    choices = [list(itertools.permutations(g)) for _, g in itertools.groupby(ordered, key=label)]
+
+    def pattern(permutation):
+        index = {v: i for i, v in enumerate(permutation)}
+        return tuple(sorted(tuple(sorted((index[i], index[j]))) for i, j in edges))
+
+    return tuple(map(label, ordered)), min(pattern(sum(parts, ())) for parts in itertools.product(*choices))
+
+
+def outline(plan):
+    """Ground shape independent of translation, reflection and right-angle rotations."""
+    tiles = [(x, z) for r in plan["rooms"] if r["level"] == 0
+             for x, z in zip(r["tiles"][::2], r["tiles"][1::2])]
+
+    def normalized(swap, sx, sz):
+        points = [(sx*z, sz*x) if swap else (sx*x, sz*z) for x, z in tiles]
+        x0 = min(x for x, z in points)
+        z0 = min(z for x, z in points)
+        return tuple(sorted((x-x0, z-z0) for x, z in points))
+
+    return min(normalized(*choice) for choice in itertools.product([False, True], [-1, 1], [-1, 1]))
+
+
+def patterns(plans, rows):
+    shapes = {}
+    for plan, row in zip(plans, rows):
+        row["outline"] = shapes.setdefault(outline(plan), len(shapes) + 1)
+    print("Ground outlines", len(shapes))
+    for key, labelled in [("room_pattern", True), ("door_pattern", False)]:
+        seen, ground = {}, {}
+        for plan, row in zip(plans, rows):
+            house = tuple(floor_pattern(plan, level, labelled) for level in range(plan["floors"]))
+            row[key] = seen.setdefault(house, len(seen) + 1)
+            row[key + "_ground"] = ground.setdefault(house[0], len(ground) + 1)
+        print(key, "whole", len(seen), "ground", len(ground))
+
+
+def analyze(path, baseline=False, exposure=False):
     plans = [json.loads(s) for s in Path(path).read_text().splitlines()]
     rows = [measure(p) for p in plans]
     assert len(rows) == 100 and len({r["seed"] for r in rows}) == 100
-    folder = OUT if baseline else OUT / "retest"
+    if not exposure and any(p.get("eligible") for p in plans):
+        raise ValueError("Use --exposure for heat-model data to preserve the older runs.")
+    folder = OUT if baseline else OUT / ("exposure" if exposure else "retest")
     folder.mkdir(exist_ok=True)
     if not baseline:
         for plan, row in zip(plans, rows):
@@ -102,6 +153,19 @@ def analyze(path, baseline=False):
             row["living_sofa"] = int(any(names(r) & {"Couch", "sofa_1"} for r in group("Living Room")))
             row["living_tv"] = int(any("TV" in names(r) for r in group("Living Room")))
             row["interior_dining"] = sum(not r["windows"] for r in group("Dining Room"))
+            if exposure:
+                row.update(entrance=plan["direction"], entry_doors=plan["fronts"],
+                           eligible=plan["eligible"], stopped_early=plan["early"],
+                           partial_first_s=plan["partialFirst"], after_stove_cut=len(plan["cut"]) - 1,
+                           later_after_cut=sum(f["seconds"] > row["first_s"] for f in plan["cut"]),
+                           outside_at_knockdown=plan["escaped"], later_outside=plan["afterKitchen"],
+                           living_over_40=sum(len(r["tiles"]) > 80 for r in group("Living Room")+group("Family Room")))
+                assert row["stopped_early"] == 0 and (row["partial_first_s"] < 0 or row["partial_first_s"] > row["first_s"])
+                assert 1 <= row["after_stove_cut"] <= row["eligible"] and row["entry_doors"] == 1
+        if exposure:
+            patterns(plans, rows)
+        else:
+            patterns(plans, [{} for _ in plans])
     with (folder / "results.csv").open("w",newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0], lineterminator="\n")
         writer.writeheader()
@@ -141,7 +205,14 @@ def pack(plan, row):
         rooms.append([room["type"], room["level"], runs, boxes, [round(n,2) for n in room["windows"]],
                       len(room["items"])])
     doors = [[e[k] for k in ("a","b","x","y","u","v")] for e in plan["doors"]]
-    fires = [[e["room"],e["name"],round(e["seconds"]),round(e["x"],2),round(e["z"],2)] for e in plan["fires"]]
+    def events(data):
+        return [[e["room"], e["name"], e["seconds"] if "eligible" in row else round(e["seconds"]),
+                 round(e["x"], 2), round(e["z"], 2)] for e in data]
+    extra = {}
+    if "eligible" in row:
+        extra = dict(cut=events(plan["cut"]), eligible=row["eligible"], partial=row["partial_first_s"],
+                     later=row["later_outside"])
+
     tags = []
     if row["missing_room_types"]: tags.append("missing")
     if row["tiny_bathrooms"]: tags.append("tiny")
@@ -153,12 +224,12 @@ def pack(plan, row):
     return dict(id=plan["index"],seed=plan["seed"],input=plan["requested"],level=plan["floors"],
                 hall=plan["hallways"],same=plan["identical"],area=row["area_m2"],count=row["furnishings"],
                 entry=[plan["entry"],*plan["entryTile"],plan["direction"]],tags=tags,
-                rooms=rooms,doors=doors,fires=fires)
+                rooms=rooms,doors=doors,fires=events(plan["fires"]),**extra)
 
 
-def update_explorer(path, data, baseline=False):
+def update_explorer(path, data, baseline=False, exposure=False):
     html = path.read_text()
-    element = "baseline" if baseline else "plans"
+    element = "exposure" if exposure else "baseline" if baseline else "plans"
     begin = f'<script id="{element}" type="application/json">'
     prefix, rest = html.split(begin, 1)
     suffix = rest.split("</script>", 1)[1]
@@ -168,7 +239,8 @@ def update_explorer(path, data, baseline=False):
 
 if __name__ == "__main__":
     baseline = "--baseline" in sys.argv[2:]
-    plans, rows = analyze(sys.argv[1], baseline)
+    exposure = "--exposure" in sys.argv[2:]
+    plans, rows = analyze(sys.argv[1], baseline, exposure)
     report = OUT / "explorer.html"
     if report.exists():
-        update_explorer(report, [pack(p,r) for p,r in zip(plans,rows)], baseline)
+        update_explorer(report, [pack(p,r) for p,r in zip(plans,rows)], baseline, exposure)

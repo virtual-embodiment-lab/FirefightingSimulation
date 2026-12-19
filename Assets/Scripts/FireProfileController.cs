@@ -175,7 +175,7 @@ public class FireProfileController : MonoBehaviour
     }
 
     // Creates the child object, assigns the layer, and adds the collider
-    private void SetupHitbox()
+    internal void SetupHitbox()
     {
         // Check if "Hitbox" already exists to prevent duplicates if the component is reset
         Transform existingHitbox = transform.Find("Hitbox");

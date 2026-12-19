@@ -1,13 +1,17 @@
 using System.Collections.Generic;
 using UnityEngine;
 using System.Linq;
+using Normal.Realtime;
+using Piece = InteriorLayout.Piece;
+using Kind = InteriorLayout.Kind;
+using Fuel = InteriorLayout.Fuel;
 
 public class RoomDecoration : MonoBehaviour
 {
     #region Decor Settings
     [Header("Decoration Settings")]
     [Range(0f, 1f)]
-    public float clutterAmount = 0.1f;
+    public float clutterAmount = 0.8f;
     public HazardTagging hazardTagging;
 
     [Header("Floor Materials")]
@@ -16,7 +20,17 @@ public class RoomDecoration : MonoBehaviour
     public Material carpetMaterial;
     public Material concreteMaterial;
 
-    private float lastClutterAmount;
+    [Header("Additional Furniture and Clutter")]
+    public InteriorCatalog extras = new();
+    [Min(0)] public int maxLooseItems = 10;
+
+    [Header("Generated Fire Scenario")]
+    [Tooltip("Plan one timed fire through connected rooms. Disable to use the original Hazard Tagging workflow.")]
+    public bool generateFireSpread = true;
+    [Tooltip("Maximum number of scheduled fires in addition to the origin.")]
+    [Range(1, 60)] public int maxFireTargets = 25;
+    [Min(1)] public float firstSpreadSeconds = 15;
+    [Min(1)] public float lastSpreadSeconds = 600;
 
     [Header("Prefabs for Decor")]
     [Tooltip("Right-click this component and view options to restore all prefabs to their defaults in Resources.")]
@@ -63,6 +77,7 @@ public class RoomDecoration : MonoBehaviour
     [ContextMenu("Restore Default Resource Prefabs")]
     private void LoadDefaultPrefabs()
     {
+        extras.LoadDefaults();
         bedPrefab = Resources.Load<GameObject>("Interior Prefabs/Bed");
         nightstandPrefab = Resources.Load<GameObject>("Interior Prefabs/Nightstand");
         sinkAndToiletPrefab = Resources.Load<GameObject>("Interior Prefabs/Sink and Toilet");
@@ -81,7 +96,7 @@ public class RoomDecoration : MonoBehaviour
         lampPrefab = Resources.Load<GameObject>("Interior Prefabs/Lamp");
         smallLampPrefab = Resources.Load<GameObject>("Interior Prefabs/Small Lamp");
         wallLampPrefab = Resources.Load<GameObject>("Interior Prefabs/Wall Lamp");
-        vasePrefab = Resources.Load<GameObject>("Interior Prefabs/Vase");
+        vasePrefab = Resources.Load<GameObject>("Interior Prefabs/vase");
 
         rug1Prefab = Resources.Load<GameObject>("Interior Prefabs/Rug1");
         rug2Prefab = Resources.Load<GameObject>("Interior Prefabs/Rug2");
@@ -90,874 +105,381 @@ public class RoomDecoration : MonoBehaviour
         longDresserPrefab = Resources.Load<GameObject>("Interior Prefabs/Long Dresser");
         tallDresserPrefab = Resources.Load<GameObject>("Interior Prefabs/Tall Dresser");
 
-        painting1Prefab = Resources.Load<GameObject>("Interior Prefabs/Painting1");
-        painting2Prefab = Resources.Load<GameObject>("Interior Prefabs/Painting2");
-        painting3Prefab = Resources.Load<GameObject>("Interior Prefabs/Painting3");
+        painting1Prefab = Resources.Load<GameObject>("Interior Prefabs/painting1");
+        painting2Prefab = Resources.Load<GameObject>("Interior Prefabs/painting2");
+        painting3Prefab = Resources.Load<GameObject>("Interior Prefabs/painting3");
     }
     #endregion
 
     public void DecorateRooms(List<RoomGeneration.RoomData> rooms, GameObject house)
     {
-        if (rooms == null || rooms.Count == 0) return;
-
-        if (clutterAmount <= 0f)
+        if (house == null || rooms == null || rooms.Count == 0) return;
+        var data = house.GetComponent<HouseLayoutData>();
+        if (data != null)
         {
-            ClearAllDecoration(rooms);
-            return;
+            if (data.generatedTimeline != null) DestroyImmediate(data.generatedTimeline);
+            data.CaptureInterior(this);
+        }
+        if (hazardTagging != null && (hazardTagging.hazardRoom == house || hazardTagging.hazardRoom == null))
+        {
+            hazardTagging.activeHazards.Clear();
+            hazardTagging.possibleHazards.Clear();
         }
 
-        ClearAllDecoration(rooms);
-
-        bool isCarpetHouse = Random.value > 0.5f;
-
+        // Only remove what this pass placed. A room can also contain hand-placed clones, windows and doors.
         foreach (var room in rooms)
         {
-            if (room.RoomType == "Stairwell" || room.RoomType == "Closet")
-                continue;
-
-            ApplyFloorMaterial(room, room.RoomType, isCarpetHouse);
-            DecorateSpecificRoom(room, room.RoomType);
-            SpawnPaintingsForRoom(room);
+            foreach (var item in room.Furnishings)
+                if (item != null) DestroyImmediate(item);
+            room.Furnishings.Clear();
         }
+        // Empty decorators on the non-explorable neighbourhood houses are intentional.
+        if (clutterAmount <= 0 || (!defaultsLoaded && bedPrefab == null && couchPrefab == null &&
+                                  ovenPrefab == null && tablePrefab == null && hazardTagging == null)) return;
+        if (!extras.initialized) extras.LoadDefaults();
 
-        // Once decor is spawned, trigger the hazard assignment
-        if (hazardTagging != null)
-            hazardTagging.ProcessRoomHazards(house);
-    }
-
-    private void ClearAllDecoration(List<RoomGeneration.RoomData> rooms)
-    {
-        foreach (var room in rooms)
+        Random.State previous = Random.state;
+        try
         {
-            if (room.RoomObject == null) continue;
-
-            Transform[] allChildren = room.RoomObject.GetComponentsInChildren<Transform>();
-
-            for (int i = allChildren.Length - 1; i >= 0; i--)
+            if (data != null) Random.InitState(data.seed ^ 0x37a1b);
+            bool carpet = Random.value < 0.5f;
+            var layouts = new List<InteriorLayout>();
+            var measurements = new Dictionary<GameObject, Bounds>();
+            var generator = GetComponent<RoomGeneration>();
+            int looseLeft = Mathf.RoundToInt(maxLooseItems * clutterAmount);
+            foreach (var room in rooms)
             {
-                GameObject child = allChildren[i].gameObject;
+                if (room.RoomObject == null || room.Tiles.Count == 0) continue;
+                var layout = new InteriorLayout(room, generator != null ? generator.wallHeight : 3f, measurements);
+                layouts.Add(layout);
+                if (room.RoomType == "Stairwell") continue;
+                ApplyFloor(room, carpet);
+                Furnish(layout, ref looseLeft);
+            }
 
-                if (child.name.Contains("(Clone)"))
-                {
-                    if (child.name.Contains("Window") || child.name.Contains("Door"))
-                        continue;
+            foreach (var layout in layouts)
+                foreach (var piece in layout.pieces)
+                    Spawn(layout, piece);
 
-                    DestroyImmediate(child);
-                }
+            if (generateFireSpread)
+            {
+                var timeline = ProceduralFire.Build(house, layouts, this);
+                if (data != null) data.generatedTimeline = timeline;
+            }
+            else if (hazardTagging != null)
+            {
+                hazardTagging.hazardRoom = house;
+                hazardTagging.ProcessRoomHazards(house);
             }
         }
+        finally
+        {
+            Random.state = previous;
+        }
     }
 
-    private void DecorateSpecificRoom(RoomGeneration.RoomData room, string type)
+    private bool Extra(float chance = 1f) => Random.value < chance * clutterAmount;
+
+    private void Furnish(InteriorLayout layout, ref int looseLeft)
     {
-        switch (type)
+        switch (layout.room.RoomType)
         {
-            case "Bedroom":
             case "Master Bedroom":
-                SpawnBedroomFurniture(room);
-                break;
-            case "Bathroom":
-                SpawnBathroomFurniture(room);
-                break;
-            case "Living Room":
-                SpawnLivingRoomFurniture(room);
-                break;
-            case "Kitchen":
-                SpawnKitchenFurniture(room);
-                break;
-            case "Dining Room":
-                SpawnDiningRoomFurniture(room);
-                break;
+            case "Bedroom": Bedroom(layout); break;
+            case "Kitchen": Kitchen(layout); break;
+            case "Living Room": LivingRoom(layout); break;
+            case "Dining Room": DiningRoom(layout); break;
+            case "Bathroom": Bathroom(layout); break;
+            case "Closet":
+                layout.Wall(extras.narrowDresser);
+                if (Extra()) layout.Wall(extras.drawer, Fuel.Clutter);
+                return;
             case "Hallway":
-                SpawnHallwayClutter(room);
-                break;
-            case "Generic":
-            default:
-                SpawnGenericFurniture(room);
-                break;
-        }
-    }
-
-    #region Respawn Helpers
-
-    private void ShuffleList<T>(List<T> list)
-    {
-        for (int i = list.Count - 1; i > 0; i--)
-        {
-            int rnd = Random.Range(0, i + 1);
-            T temp = list[i];
-            list[i] = list[rnd];
-            list[rnd] = temp;
-        }
-    }
-
-    private GameObject TrySpawnOnAnyEdge(GameObject prefab, List<(Vector2Int tile, Vector3 forward)> edges, Transform parent, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles, out (Vector2Int tile, Vector3 forward) successfulEdge, RoomSpace space = null)
-    {
-        successfulEdge = default;
-        if (prefab == null) return null;
-
-        for (int i = 0; i < edges.Count; i++)
-        {
-            var edge = edges[i];
-
-            // Ensure we have a solid wall behind us and not a hole leading outside or into another room
-            if (!IsValidWallEdge(edge.tile, edge.forward, roomTiles, doorTiles)) continue;
-
-            GameObject spawnedInstance = SpawnFurniture(prefab, edge.tile, edge.forward, parent, roomTiles, doorTiles, space);
-            if (spawnedInstance != null)
-            {
-                successfulEdge = edge;
-
-                // IMPORTANT: Remove the edge so the next item doesn't spawn perfectly inside this one
-                edges.RemoveAt(i);
-
-                return spawnedInstance;
-            }
-        }
-        return null;
-    }
-
-    #endregion
-
-    #region Room Layout Spawners
-
-    private void SpawnBedroomFurniture(RoomGeneration.RoomData room)
-    {
-        List<(Vector2Int tile, Vector3 forward)> edges = GetRoomEdges(room.Tiles);
-        ShuffleList(edges);
-        RoomSpace space = CreateRoomSpace(room.RoomObject.transform);
-
-        if (TrySpawnOnAnyEdge(bedPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out var bedEdge, space) != null)
-        {
-            if (Random.value <= clutterAmount && nightstandPrefab != null)
-            {
-                Vector2Int rightDir = new Vector2Int(Mathf.RoundToInt(bedEdge.forward.z), Mathf.RoundToInt(-bedEdge.forward.x));
-
-                // The bed can be wider than one tile, so step out along the wall on either side until the nightstand clears it
-                GameObject nightstand = null;
-                foreach (Vector2Int sideDir in new[] { rightDir, -rightDir })
-                {
-                    for (int step = 1; step <= 2 && nightstand == null; step++)
-                    {
-                        Vector2Int nightstandTile = bedEdge.tile + sideDir * step;
-                        if (room.Tiles.Contains(nightstandTile))
-                            nightstand = SpawnFurniture(nightstandPrefab, nightstandTile, bedEdge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, space);
-                    }
-                    if (nightstand != null) break;
-                }
-
-                if (nightstand != null && smallLampPrefab != null && Random.value <= clutterAmount)
-                {
-                    SpawnOnSurface(smallLampPrefab, nightstand);
-                }
-            }
-        }
-
-        GameObject dresserToSpawn = Random.value > 0.5f ? tallDresserPrefab : longDresserPrefab;
-        if (dresserToSpawn != null)
-        {
-            TrySpawnOnAnyEdge(dresserToSpawn, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-        }
-
-        if (lampPrefab != null && Random.value <= clutterAmount)
-        {
-            TrySpawnOnAnyEdge(lampPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-        }
-
-        SpawnRugCenter(room, new[] { rug1Prefab, rug2Prefab });
-    }
-
-    private void SpawnBathroomFurniture(RoomGeneration.RoomData room)
-    {
-        List<(Vector2Int tile, Vector3 forward)> edges = GetRoomEdges(room.Tiles);
-        ShuffleList(edges);
-        RoomSpace space = CreateRoomSpace(room.RoomObject.transform);
-
-        // The sink and toilet unit needs the longest stretch of clear wall, so it picks its spot before the tub
-        GameObject sinkAndToilet = TrySpawnOnAnyEdge(sinkAndToiletPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out var sinkEdge, space);
-        if (sinkAndToilet == null && sinkAndToiletPrefab != null)
-        {
-            // If the only wall long enough has the window, a window over the toilet beats a bathroom without one
-            space.IgnoreWindows = true;
-            sinkAndToilet = TrySpawnOnAnyEdge(sinkAndToiletPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out sinkEdge, space);
-            space.IgnoreWindows = false;
-        }
-        TrySpawnOnAnyEdge(tubPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-
-        if (sinkAndToilet != null)
-        {
-            if (rug3Prefab != null)
-            {
-                Vector2Int forwardDir = new Vector2Int(Mathf.RoundToInt(sinkEdge.forward.x), Mathf.RoundToInt(sinkEdge.forward.z));
-                Vector2Int rugTile = sinkEdge.tile + forwardDir;
-
-                if (room.Tiles.Contains(rugTile))
-                {
-                    MakeWalkable(SpawnFurniture(rug3Prefab, rugTile, sinkEdge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, blocksPlayer: false));
-                }
-            }
-        }
-    }
-
-    private void SpawnLivingRoomFurniture(RoomGeneration.RoomData room)
-    {
-        List<(Vector2Int tile, Vector3 forward)> edges = GetRoomEdges(room.Tiles);
-        ShuffleList(edges);
-        RoomSpace space = CreateRoomSpace(room.RoomObject.transform);
-
-        GameObject tvStandPrefab = longDresserPrefab != null ? longDresserPrefab : tablePrefab;
-        GameObject spawnedStand = TrySpawnOnAnyEdge(tvStandPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out var standEdge, space);
-
-        if (spawnedStand != null)
-        {
-            if (tvPrefab != null)
-            {
-                SpawnOnSurface(tvPrefab, spawnedStand);
-            }
-
-            if (couchPrefab != null)
-            {
-                Vector2Int forwardDir = new Vector2Int(Mathf.RoundToInt(standEdge.forward.x), Mathf.RoundToInt(standEdge.forward.z));
-                Vector2Int sofaTile = standEdge.tile + (forwardDir * 2);
-
-                if (room.Tiles.Contains(sofaTile))
-                {
-                    Vector3 sofaForward = -standEdge.forward;
-
-                    if (SpawnFurniture(couchPrefab, sofaTile, sofaForward, room.RoomObject.transform, room.Tiles, room.DoorTiles, space) != null)
-                    {
-                        if (Random.value <= clutterAmount && tablePrefab != null)
-                        {
-                            Vector2Int tableTile = standEdge.tile + forwardDir;
-                            if (room.Tiles.Contains(tableTile))
-                            {
-                                SpawnFurniture(tablePrefab, tableTile, standEdge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, space);
-                                // Purposely leaving the regular table clear of items
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (lampPrefab != null && Random.value <= clutterAmount)
-        {
-            TrySpawnOnAnyEdge(lampPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-        }
-
-        SpawnRugCenter(room, new[] { rug1Prefab, rug2Prefab });
-    }
-
-    private void SpawnKitchenFurniture(RoomGeneration.RoomData room)
-    {
-        List<(Vector2Int tile, Vector3 forward)> edges = GetRoomEdges(room.Tiles);
-        ShuffleList(edges);
-
-        // Appliances and counters line the walls, so keep every one of them out from in front of the kitchen window
-        RoomSpace space = CreateRoomSpace(room.RoomObject.transform, keepAllFurnitureFromWindows: true);
-
-        // Biggest first: the fridge unit needs about 3 m of wall, the stove fits into what's left
-        TrySpawnOnAnyEdge(fridgePrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-        TrySpawnOnAnyEdge(ovenPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-
-        if (counterPrefab != null)
-        {
-            int counterAttempts = Mathf.CeilToInt(clutterAmount * 4);
-            for (int i = 0; i < counterAttempts; i++)
-            {
-                TrySpawnOnAnyEdge(counterPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-            }
-        }
-    }
-
-    private void SpawnDiningRoomFurniture(RoomGeneration.RoomData room)
-    {
-        if (diningTablePrefab == null) return;
-
-        // Chairs are meant to tuck under the table, so only the table claims space
-        RoomSpace space = CreateRoomSpace(room.RoomObject.transform);
-
-        Vector2Int center = GetRoomCenter(room.Tiles);
-        if (SpawnFurniture(diningTablePrefab, center, Vector3.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, space) != null)
-        {
-            Vector2Int[] chairOffsets = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-
-            foreach (var offset in chairOffsets)
-            {
-                Vector2Int chairTile = center + offset;
-                if (room.Tiles.Contains(chairTile))
-                {
-                    Vector3 lookDir = new Vector3(-offset.x, 0, -offset.y);
-                    SpawnFurniture(chairPrefab, chairTile, lookDir, room.RoomObject.transform, room.Tiles, room.DoorTiles);
-                }
-            }
-        }
-    }
-
-    private void SpawnHallwayClutter(RoomGeneration.RoomData room)
-    {
-        List<(Vector2Int tile, Vector3 forward)> edges = GetRoomEdges(room.Tiles);
-        ShuffleList(edges);
-        RoomSpace space = CreateRoomSpace(room.RoomObject.transform);
-
-        if (clutterAmount > 0.4f && sideTablePrefab != null)
-        {
-            GameObject sideTable = TrySpawnOnAnyEdge(sideTablePrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-
-            if (sideTable != null && Random.value <= clutterAmount)
-            {
-                // Grab whichever of these are populated in the inspector and pick one randomly
-                GameObject[] possibleDecor = new GameObject[] { smallLampPrefab, vasePrefab }.Where(x => x != null).ToArray();
-                if (possibleDecor.Length > 0)
-                {
-                    GameObject chosenDecor = possibleDecor[Random.Range(0, possibleDecor.Length)];
-                    SpawnOnSurface(chosenDecor, sideTable);
-                }
-            }
-        }
-
-        if (wallLampPrefab != null && clutterAmount > 0.1f)
-        {
-            int wallLampAttempts = Mathf.CeilToInt(clutterAmount * 4);
-            for (int i = 0; i < wallLampAttempts; i++)
-            {
-                if (edges.Count > 0)
-                {
-                    int randIdx = Random.Range(0, edges.Count);
-                    var edge = edges[randIdx];
-                    if (SpawnWallItem(wallLampPrefab, edge.tile, edge.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, blocksPlayer: true))
-                    {
-                        edges.RemoveAt(randIdx);
-                    }
-                }
-            }
-        }
-    }
-
-    private void SpawnGenericFurniture(RoomGeneration.RoomData room)
-    {
-        Vector2Int centerTile = GetRoomCenter(room.Tiles);
-        RoomSpace space = CreateRoomSpace(room.RoomObject.transform);
-        if (tablePrefab != null && room.Tiles.Contains(centerTile))
-        {
-            float floorY = room.RoomObject.transform.position.y;
-            Vector3 centerPos = new Vector3(centerTile.x, floorY, centerTile.y);
-            GameObject table = Instantiate(tablePrefab, centerPos, Quaternion.identity, room.RoomObject.transform);
-            AddFireProfileCollider(table);
-            table.transform.position = new Vector3(centerPos.x, floorY + CalculateVerticalOffset(table), centerPos.z);
-
-            PlayerBlocker.AddTo(table);
-
-            BoxCollider tableCol = table.GetComponent<BoxCollider>();
-            if (tableCol != null) space.Furniture.Add(GetFootprint(table, tableCol));
-            // Purposely leaving the regular table clear of items
-        }
-
-        if (Random.value <= clutterAmount)
-        {
-            List<(Vector2Int tile, Vector3 forward)> edges = GetRoomEdges(room.Tiles);
-            ShuffleList(edges);
-
-            if (shelfPrefab != null)
-            {
-                TrySpawnOnAnyEdge(shelfPrefab, edges, room.RoomObject.transform, room.Tiles, room.DoorTiles, out _, space);
-            }
-        }
-    }
-
-    private void SpawnRugCenter(RoomGeneration.RoomData room, GameObject[] possibleRugs)
-    {
-        var validRugs = possibleRugs.Where(r => r != null).ToArray();
-        if (validRugs.Length == 0) return;
-
-        GameObject chosenRug = validRugs[Random.Range(0, validRugs.Length)];
-        Vector2Int center = GetRoomCenter(room.Tiles);
-
-        MakeWalkable(SpawnFurniture(chosenRug, center, Vector3.forward, room.RoomObject.transform, room.Tiles, room.DoorTiles, alignToWall: false, blocksPlayer: false));
-    }
-
-    // Rugs lie flat on the floor, so strip their solid colliders: they block VR movement and teleport rays (Rug1's
-    // squashed-sphere collider becomes a 3 m ball). The fire volume stays; FireProfileController makes it a trigger at runtime.
-    private void MakeWalkable(GameObject rug)
-    {
-        if (rug == null) return;
-
-        FireProfileController fireController = rug.GetComponent<FireProfileController>();
-        foreach (Collider col in rug.GetComponentsInChildren<Collider>(true))
-        {
-            if (fireController != null && col == fireController.collider)
-            {
-                col.isTrigger = true;
-                continue;
-            }
-
-            DestroyImmediate(col);
-        }
-    }
-
-    private void SpawnPaintingsForRoom(RoomGeneration.RoomData room)
-    {
-        /*GameObject[] paintings = { painting1Prefab, painting2Prefab, painting3Prefab };
-        var validPaintings = paintings.Where(p => p != null).ToArray();
-        if (validPaintings.Length == 0) return;
-
-        List<(Vector2Int tile, Vector3 forward)> edges = GetRoomEdges(room.Tiles);
-        ShuffleList(edges);
-
-        // Spawn 1 to 2 paintings per room
-        int paintingCount = Random.Range(1, 3);
-        for (int i = 0; i < paintingCount; i++)
-        {
-            if (edges.Count == 0) break;
-
-            int randIdx = Random.Range(0, edges.Count);
-            var edge = edges[randIdx];
-            GameObject chosenPainting = validPaintings[Random.Range(0, validPaintings.Length)];
-
-            // SpawnWallItem already checks for overlaps with tall furniture
-            if (SpawnWallItem(chosenPainting, edge.tile, edge.forward, room.RoomObject.transform))
-            {
-                // Prevent multiple paintings or wall fixtures sharing the exact same tile
-                edges.RemoveAt(randIdx);
-            }
-        }*/
-    }
-
-    #endregion
-
-    #region Core Physics and Spawn Helpers
-
-    private bool IsValidWallEdge(Vector2Int tile, Vector3 forward, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles)
-    {
-        // The wall is in the direction of -forward.
-        Vector2Int wallTileDir = new Vector2Int(Mathf.RoundToInt(-forward.x), Mathf.RoundToInt(-forward.z));
-        Vector2Int wallTile = tile + wallTileDir;
-
-        // Reject if this tile, the adjacent wall, or the tile immediately in front is a doorway
-        Vector2Int frontTile = tile + new Vector2Int(Mathf.RoundToInt(forward.x), Mathf.RoundToInt(forward.z));
-
-        if (doorTiles.Contains(tile) || doorTiles.Contains(wallTile) || doorTiles.Contains(frontTile))
-            return false;
-
-        return true;
-    }
-
-    private void SpawnOnSurface(GameObject prefab, GameObject surfaceObj)
-    {
-        if (prefab == null || surfaceObj == null) return;
-
-        Renderer[] surfaceRenderers = surfaceObj.GetComponentsInChildren<Renderer>();
-        if (surfaceRenderers.Length == 0) return;
-
-        float surfaceMaxY = float.MinValue;
-        foreach (var r in surfaceRenderers)
-        {
-            if (r.bounds.max.y > surfaceMaxY)
-            {
-                surfaceMaxY = r.bounds.max.y;
-            }
-        }
-
-        Vector3 pos = surfaceObj.transform.position;
-        pos.y = surfaceMaxY;
-
-        GameObject instance = Instantiate(prefab, pos, surfaceObj.transform.rotation, surfaceObj.transform.parent);
-        AddFireProfileCollider(instance);
-
-        Renderer[] instanceRenderers = instance.GetComponentsInChildren<Renderer>();
-        if (instanceRenderers.Length > 0)
-        {
-            float instanceMinY = float.MaxValue;
-            foreach (var r in instanceRenderers)
-            {
-                if (r.bounds.min.y < instanceMinY)
-                {
-                    instanceMinY = r.bounds.min.y;
-                }
-            }
-            float offset = instance.transform.position.y - instanceMinY;
-            instance.transform.position = new Vector3(pos.x, pos.y + offset, pos.z);
-        }
-
-        PlayerBlocker.AddTo(instance);
-    }
-
-    // blocksPlayer is for fixtures like wall lamps; flat wall art stays without a player blocker
-    private bool SpawnWallItem(GameObject prefab, Vector2Int tile, Vector3 forward, Transform parent, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles, float height = 1.7f, bool blocksPlayer = false)
-    {
-        if (prefab == null) return false;
-
-        if (!IsValidWallEdge(tile, forward, roomTiles, doorTiles)) return false;
-
-        // Height is measured from this room's floor so wall items on upper floors don't end up downstairs
-        Vector3 pos = new Vector3(tile.x, parent.position.y + height, tile.y);
-        Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
-
-        GameObject instance = Instantiate(prefab, pos, rotation, parent);
-        AddFireProfileCollider(instance);
-
-        BoxCollider boxCol = instance.GetComponent<BoxCollider>();
-        if (boxCol != null)
-        {
-            float backZ = (boxCol.center.z - (boxCol.size.z / 2f)) * instance.transform.lossyScale.z;
-            float padding = 0.02f;
-            float requiredZOffset = -0.5f - backZ + padding;
-            instance.transform.position += forward * requiredZOffset;
-
-            Collider[] allColliders = instance.GetComponentsInChildren<Collider>();
-            foreach (Collider col in allColliders) col.enabled = false;
-
-            Vector3 worldCenter = instance.transform.TransformPoint(boxCol.center);
-            Vector3 checkExtents = (boxCol.size / 2f) * 0.95f;
-
-            bool isBlocked = false;
-            Collider[] hits = Physics.OverlapBox(worldCenter, checkExtents, instance.transform.rotation);
-            foreach (Collider hit in hits)
-            {
-                if (hit.transform.IsChildOf(instance.transform)) continue;
-
-                if (((1 << hit.gameObject.layer) & LayerMask.GetMask("Furniture")) != 0)
-                {
-                    isBlocked = true;
-                    break;
-                }
-            }
-
-            if (isBlocked)
-            {
-                DestroyImmediate(instance);
-                return false;
-            }
-
-            foreach (Collider col in allColliders) col.enabled = true;
-        }
-
-        if (blocksPlayer)
-            PlayerBlocker.AddTo(instance);
-
-        return true;
-    }
-
-    private void AddFireProfileCollider(GameObject furniture)
-    {
-        // Save rotation and reset to identity to accurately compute unrotated local bounds
-        Quaternion originalRotation = furniture.transform.rotation;
-        furniture.transform.rotation = Quaternion.identity;
-
-        Renderer[] renderers = furniture.GetComponentsInChildren<Renderer>(true);
-        if (renderers.Length == 0) return;
-
-        FireProfileController fireController = furniture.GetComponent<FireProfileController>();
-        if (fireController == null)
-            fireController = FireProfileController.AddTo(furniture); // notes the prefab's own collider so HazardTagging can restore it
-
-        // RequireComponent guarantees a BoxCollider on root
-        BoxCollider fireBox = fireController.collider != null ? fireController.collider : furniture.GetComponent<BoxCollider>();
-        fireController.collider = fireBox;
-
-        // Calculate unrotated local bounds across all child renderers
-        Bounds localBounds = new Bounds(furniture.transform.InverseTransformPoint(renderers[0].bounds.center), Vector3.zero);
-        foreach (Renderer r in renderers)
-        {
-            Bounds b = r.bounds;
-            localBounds.Encapsulate(furniture.transform.InverseTransformPoint(b.min));
-            localBounds.Encapsulate(furniture.transform.InverseTransformPoint(b.max));
-        }
-
-        fireBox.center = localBounds.center;
-        fireBox.size = localBounds.size;
-
-        // Restore original rotation
-        furniture.transform.rotation = originalRotation;
-    }
-
-    private static Bounds CalculateLocalRendererBounds(Transform root, Renderer[] renderers)
-    {
-        Bounds combinedBounds = default;
-        bool hasBounds = false;
-
-        foreach (Renderer rendererToMeasure in renderers)
-        {
-            if (rendererToMeasure == null || rendererToMeasure is ParticleSystemRenderer)
-                continue;
-
-            Bounds rendererBounds = rendererToMeasure.localBounds;
-            Vector3 center = rendererBounds.center;
-            Vector3 extents = rendererBounds.extents;
-
-            for (int x = -1; x <= 1; x += 2)
-            {
-                for (int y = -1; y <= 1; y += 2)
-                {
-                    for (int z = -1; z <= 1; z += 2)
-                    {
-                        Vector3 rendererLocalCorner = center + Vector3.Scale(
-                            extents,
-                            new Vector3(x, y, z));
-                        Vector3 rootLocalCorner = root.InverseTransformPoint(
-                            rendererToMeasure.transform.TransformPoint(rendererLocalCorner));
-
-                        if (!hasBounds)
-                        {
-                            combinedBounds = new Bounds(rootLocalCorner, Vector3.zero);
-                            hasBounds = true;
-                        }
-                        else
-                        {
-                            combinedBounds.Encapsulate(rootLocalCorner);
-                        }
-                    }
-                }
-            }
-        }
-
-        return hasBounds ? combinedBounds : new Bounds(Vector3.zero, Vector3.one);
-    }
-
-    // blocksPlayer adds the box that stops the VR player walking through the piece; rugs pass false
-    private GameObject SpawnFurniture(GameObject prefab, Vector2Int tile, Vector3 forward, Transform parent, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles, RoomSpace space = null, bool alignToWall = true, bool blocksPlayer = true)
-    {
-        // Rooms on upper floors sit higher up, so spawn on this room's floor rather than at ground level
-        float floorY = parent.position.y;
-        Vector3 pos = new Vector3(tile.x, floorY, tile.y);
-        Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
-        GameObject instance = Instantiate(prefab, pos, rotation, parent);
-
-        AddFireProfileCollider(instance);
-        BoxCollider boxCol = instance.GetComponent<BoxCollider>();
-
-        if (boxCol != null)
-        {
-            // Align back edge to wall (scaled, since some prefabs carry a scale on their root)
-            if (alignToWall)
-            {
-                float backZ = (boxCol.center.z - (boxCol.size.z / 2f)) * instance.transform.lossyScale.z;
-                float padding = 0.05f;
-                float requiredOffset = -0.5f - backZ + padding;
-                instance.transform.position += forward * requiredOffset;
-            }
-
-            // Validate using Oriented Local Footprint (OBB sampling)
-            if (!IsFootprintValid(instance, boxCol, roomTiles, doorTiles))
-            {
-                DestroyImmediate(instance);
-                return null;
-            }
-
-            // Reject spots on top of furniture already in the room or in front of its windows, then claim this one
-            if (space != null)
-            {
-                Rect footprint = GetFootprint(instance, boxCol);
-                float topY = floorY + boxCol.size.y * instance.transform.lossyScale.y;
-
-                if (space.Blocks(footprint, topY))
-                {
-                    DestroyImmediate(instance);
-                    return null;
-                }
-
-                space.Furniture.Add(footprint);
-            }
-        }
-
-        float yOffset = CalculateVerticalOffset(instance);
-        instance.transform.position = new Vector3(instance.transform.position.x, floorY + yOffset, instance.transform.position.z);
-
-        if (blocksPlayer)
-            PlayerBlocker.AddTo(instance);
-
-        return instance;
-    }
-
-    private bool IsFootprintValid(GameObject instance, BoxCollider boxCol, HashSet<Vector2Int> roomTiles, HashSet<Vector2Int> doorTiles)
-    {
-        Vector3 center = boxCol.center;
-        Vector3 size = boxCol.size;
-
-        // Apply a slight inset (10 cm) so edge meshes don't clip into adjacent wall tiles
-        float inset = 0.1f;
-        float halfX = Mathf.Max(0.05f, (size.x / 2f) - inset);
-        float halfZ = Mathf.Max(0.05f, (size.z / 2f) - inset);
-
-        int xSteps = Mathf.Max(1, Mathf.CeilToInt(size.x));
-        int zSteps = Mathf.Max(1, Mathf.CeilToInt(size.z));
-
-        // Sample points across the local footprint and transform to world grid coordinates
-        for (int x = 0; x <= xSteps; x++)
-        {
-            float tX = (float)x / xSteps;
-            float localX = Mathf.Lerp(center.x - halfX, center.x + halfX, tX);
-
-            for (int z = 0; z <= zSteps; z++)
-            {
-                float tZ = (float)z / zSteps;
-                float localZ = Mathf.Lerp(center.z - halfZ, center.z + halfZ, tZ);
-
-                Vector3 worldPoint = instance.transform.TransformPoint(new Vector3(localX, center.y, localZ));
-
-                // Tile center at N spans [N-0.5, N+0.5]
-                Vector2Int gridPos = new Vector2Int(Mathf.FloorToInt(worldPoint.x + 0.5f), Mathf.FloorToInt(worldPoint.z + 0.5f));
-
-                if (!roomTiles.Contains(gridPos) || doorTiles.Contains(gridPos))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    // Floor space (x/z) already claimed in the room being decorated
-    private class RoomSpace
-    {
-        public List<Rect> Furniture = new List<Rect>(); // Footprints of furniture placed so far
-        public List<(Rect zone, float sillY)> Windows = new List<(Rect, float)>(); // Strip of floor in front of each window
-        public bool KeepAllFurnitureFromWindows; // Kitchens keep counters and appliances away from windows entirely
-        public bool IgnoreWindows; // Set briefly for essentials that would otherwise not fit anywhere
-
-        public bool Blocks(Rect footprint, float topY)
-        {
-            foreach (Rect placed in Furniture)
-            {
-                if (placed.Overlaps(footprint)) return true;
-            }
-
-            if (IgnoreWindows) return false;
-
-            foreach (var window in Windows)
-            {
-                // Low furniture can sit under a window (with 10 cm of slack so a bed's headboard fits), but anything taller would cover it
-                bool coversWindow = KeepAllFurnitureFromWindows || topY > window.sillY + 0.1f;
-                if (coversWindow && window.zone.Overlaps(footprint)) return true;
-            }
-
-            return false;
-        }
-    }
-
-    private Rect GetFootprint(GameObject instance, BoxCollider boxCol)
-    {
-        // Furniture only turns in 90 degree steps, so two opposite corners of the collider give its exact floor footprint
-        Vector3 center = boxCol.center;
-        Vector3 half = boxCol.size / 2f;
-        Vector3 cornerA = instance.transform.TransformPoint(new Vector3(center.x - half.x, center.y, center.z - half.z));
-        Vector3 cornerB = instance.transform.TransformPoint(new Vector3(center.x + half.x, center.y, center.z + half.z));
-
-        // Shrink by 2 cm so pieces placed flush against each other don't count as overlapping
-        const float tolerance = 0.02f;
-        return Rect.MinMaxRect(
-            Mathf.Min(cornerA.x, cornerB.x) + tolerance, Mathf.Min(cornerA.z, cornerB.z) + tolerance,
-            Mathf.Max(cornerA.x, cornerB.x) - tolerance, Mathf.Max(cornerA.z, cornerB.z) - tolerance);
-    }
-
-    // Starts tracking a room's free floor space, marking the strip of floor in front of each of its windows
-    private RoomSpace CreateRoomSpace(Transform roomObject, bool keepAllFurnitureFromWindows = false)
-    {
-        const float clearDepth = 0.5f; // Half a tile, so anything pushed against the window's wall or reaching across it is caught
-
-        RoomSpace space = new RoomSpace { KeepAllFurnitureFromWindows = keepAllFurnitureFromWindows };
-
-        // RoomGeneration parents the window prefabs directly to the room object
-        foreach (Transform child in roomObject)
-        {
-            if (!child.name.Contains("Window")) continue;
-
-            Renderer[] renderers = child.GetComponentsInChildren<Renderer>();
-            if (renderers.Length == 0) continue;
-
-            Bounds windowBounds = renderers[0].bounds;
-            foreach (Renderer r in renderers) windowBounds.Encapsulate(r.bounds);
-
-            Rect zone = Rect.MinMaxRect(windowBounds.min.x, windowBounds.min.z, windowBounds.max.x, windowBounds.max.z);
-
-            // Windows face outward, so stretch the zone from the wall back into the room
-            Vector3 inward = -child.forward;
-            if (inward.x > 0.5f) zone.xMax += clearDepth;
-            else if (inward.x < -0.5f) zone.xMin -= clearDepth;
-            if (inward.z > 0.5f) zone.yMax += clearDepth;
-            else if (inward.z < -0.5f) zone.yMin -= clearDepth;
-
-            space.Windows.Add((zone, windowBounds.min.y));
-        }
-
-        return space;
-    }
-
-    private Vector2Int GetRoomCenter(HashSet<Vector2Int> roomTiles)
-    {
-        int minX = int.MaxValue, maxX = int.MinValue;
-        int minY = int.MaxValue, maxY = int.MinValue;
-        foreach (var tile in roomTiles)
-        {
-            if (tile.x < minX) minX = tile.x;
-            if (tile.x > maxX) maxX = tile.x;
-            if (tile.y < minY) minY = tile.y;
-            if (tile.y > maxY) maxY = tile.y;
-        }
-        return new Vector2Int(minX + (maxX - minX) / 2, minY + (maxY - minY) / 2);
-    }
-
-    private List<(Vector2Int tile, Vector3 forward)> GetRoomEdges(HashSet<Vector2Int> roomTiles)
-    {
-        List<(Vector2Int, Vector3)> edges = new List<(Vector2Int, Vector3)>();
-        Vector2Int[] dirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-
-        foreach (Vector2Int tile in roomTiles)
-        {
-            foreach (Vector2Int dir in dirs)
-            {
-                if (!roomTiles.Contains(tile + dir))
-                {
-                    Vector3 forwardDir = new Vector3(-dir.x, 0, -dir.y);
-                    edges.Add((tile, forwardDir));
-                    break;
-                }
-            }
-        }
-        return edges;
-    }
-
-    private float CalculateVerticalOffset(GameObject instance)
-    {
-        float meshBottomY = instance.GetComponentInChildren<Renderer>().bounds.min.y;
-        float pivotY = instance.transform.position.y;
-        return pivotY - meshBottomY;
-    }
-
-    private void ApplyFloorMaterial(RoomGeneration.RoomData room, string assignedType, bool isCarpetHouse)
-    {
-        Transform floorTransform = room.RoomObject.transform.Find("Floors");
-        if (floorTransform == null) return;
-
-        MeshRenderer renderer = floorTransform.GetComponentInChildren<MeshRenderer>();
-        if (renderer == null) return;
-
-        switch (assignedType)
-        {
-            case "Bathroom":
-            case "Kitchen":
-                renderer.material = Random.value > 0.5f ? tileMaterial : woodMaterial;
+                var entry = layout.Wall(sideTablePrefab);
+                layout.On(entry, extras.phone, 0.25f);
+                if (Extra()) layout.On(entry, smallLampPrefab, -0.15f, scale: 0.4f, fuel: Fuel.Electrical);
+                if (Extra()) layout.Wall(extras.scooter, Fuel.None, yaw: 90);
+                if (Extra()) layout.Wall(wallLampPrefab, Fuel.Electrical, 0.6f, mountHeight: 1.7f);
                 break;
             default:
-                renderer.material = isCarpetHouse ? carpetMaterial : woodMaterial;
+                Desk(layout);
+                layout.Wall(shelfPrefab);
                 break;
         }
+
+        // Larger rooms get a second use, e.g. a study area or a reading corner.
+        if (layout.tiles.Count >= 22 && layout.room.RoomType is "Living Room" or "Bedroom" or "Master Bedroom")
+        {
+            if (Extra()) Desk(layout);
+            if (Extra()) layout.Wall(extras.bookcase, yaw: 90);
+            if (Extra(0.8f)) layout.Wall(extras.accentChair);
+        }
+
+        int frames = Mathf.Min(3, Mathf.CeilToInt(layout.tiles.Count / 20f * clutterAmount));
+        var art = new List<GameObject> { painting1Prefab, painting2Prefab, painting3Prefab };
+        if (extras.pictures != null) art.AddRange(extras.pictures);
+        for (int i = 0; i < frames && Extra(); i++)
+        {
+            int pick = Random.Range(0, art.Count);
+            bool square = extras.pictures != null && extras.pictures.Contains(art[pick]);
+            layout.Wall(art[pick], Fuel.None, square ? 1.5f : 1, mountHeight: square ? 1.32f : 1.15f);
+            art[pick] = art[art.Count - 1];
+            art.RemoveAt(art.Count - 1);
+        }
+
+        AddFloorClutter(layout, ref looseLeft);
     }
 
-    private void OnValidate()
+    private void Bedroom(InteriorLayout layout)
     {
-        if (!Application.isPlaying && clutterAmount != lastClutterAmount)
+        var bed = layout.Wall(bedPrefab) ?? layout.Wall(bedPrefab, scale: 0.85f);
+        if (bed != null)
         {
-            lastClutterAmount = clutterAmount;
-
-            RoomGeneration gen = GetComponent<RoomGeneration>();
-            if (gen != null && gen.allGeneratedRooms != null)
+            foreach (int side in new[] { -1, 1 })
             {
-                DecorateRooms(gen.allGeneratedRooms, gen.houseParent);
+                var stand = layout.At(nightstandPrefab, bed.Offset(side * (bed.Width / 2 + 0.32f),
+                    0.32f - bed.Depth / 2), bed.forward);
+                if (stand == null) continue;
+                if (side < 0) layout.On(stand, smallLampPrefab, scale: 0.45f, fuel: Fuel.Electrical);
+                else layout.On(stand, extras.phone, yaw: 12f);
+                if (!Extra()) break;
+            }
+        }
+        var dresser = layout.Wall(Random.value < 0.5f ? tallDresserPrefab : longDresserPrefab)
+                      ?? layout.Wall(extras.narrowDresser);
+        if (Extra()) layout.On(dresser, extras.towel, scale: 0.9f, fuel: Fuel.Clutter);
+        if (Extra()) layout.Wall(lampPrefab, Fuel.Electrical, 0.8f);
+        if (Extra()) layout.Wall(extras.sideboard);
+        layout.Center(Random.value < 0.5f ? rug1Prefab : rug2Prefab, Fuel.None, Kind.Rug);
+    }
+
+    private void Desk(InteriorLayout layout)
+    {
+        var desk = layout.Wall(extras.desk);
+        if (desk == null) return;
+        layout.At(extras.deskChair, desk.Offset(0, desk.Depth / 2 + 0.34f), -desk.forward);
+        layout.On(desk, extras.monitor, 0, -0.26f, fuel: Fuel.Electrical);
+        layout.On(desk, extras.keyboard, 0, 0.12f);
+        layout.On(desk, extras.mouse, 0.22f, 0.15f);
+        if (Extra()) layout.On(desk, extras.mug, -0.34f, 0.22f, yaw: 23f);
+        if (Extra()) layout.On(desk, extras.speaker, -0.34f, -0.24f);
+        if (Extra()) layout.On(desk, extras.speaker, 0.34f, -0.24f);
+    }
+
+    private void LivingRoom(InteriorLayout layout)
+    {
+        var stand = layout.Wall(longDresserPrefab, faceSeating: true) ?? layout.Wall(shelfPrefab, faceSeating: true);
+        layout.On(stand, tvPrefab, scale: 0.98f, fuel: Fuel.Electrical);
+        if (Extra()) layout.On(stand, extras.router, -0.42f);
+        if (Extra()) layout.On(stand, extras.speaker, 0.42f);
+
+        Piece sofa = null;
+        if (stand != null)
+        {
+            foreach (float distance in new[] { 3.1f, 2.65f, 2.25f })
+            {
+                sofa = layout.At(couchPrefab, stand.Offset(0, distance), -stand.forward)
+                       ?? layout.At(extras.loveseat, stand.Offset(0, distance), -stand.forward);
+                if (sofa != null) break;
+            }
+        }
+        sofa ??= layout.Wall(couchPrefab) ?? layout.Wall(extras.loveseat);
+        if (sofa != null)
+        {
+            var coffee = layout.At(tablePrefab, sofa.Offset(0, 1.25f), sofa.forward);
+            if (Extra()) layout.On(coffee, extras.bowl, -0.18f, 0.16f);
+            if (Extra()) layout.On(coffee, extras.mug, 0.23f, 0.18f, yaw: 14);
+            if (Extra()) layout.On(coffee, extras.phone, 0, -0.26f, yaw: -21);
+            if (Extra()) layout.At(sideTablePrefab, sofa.Offset(sofa.Width / 2 + 0.37f, 0), sofa.forward);
+        }
+        if (Extra())
+        {
+            Piece chair = null;
+            if (sofa != null)
+                chair = layout.At(extras.armchair, sofa.Offset(-sofa.Width / 2 - 0.6f, 1.25f), sofa.Right);
+            if (chair == null) layout.Wall(extras.armchair, near: sofa);
+        }
+        if (Extra()) layout.Wall(shelfPrefab);
+        if (Extra()) layout.Wall(lampPrefab, Fuel.Electrical);
+        if (sofa == null || layout.At(rug2Prefab, sofa.Offset(0, 1.25f), sofa.forward, Fuel.None, kind: Kind.Rug) == null)
+            layout.Center(rug2Prefab, Fuel.None, Kind.Rug);
+    }
+
+    private void Kitchen(InteriorLayout layout)
+    {
+        var range = layout.Wall(ovenPrefab, Fuel.Range) ?? layout.Wall(ovenPrefab, Fuel.Range, 0.85f);
+        // Keep a worktop close to the stove. A shorter run fits narrow kitchens.
+        var prep = layout.Wall(counterPrefab, Fuel.Counter, near: range)
+                   ?? layout.Wall(extras.desk, Fuel.Counter, near: range);
+        layout.Wall(fridgePrefab, Fuel.Electrical, 0.8f);
+        layout.On(prep, extras.toaster, -0.31f, -0.17f, fuel: Fuel.Electrical);
+        layout.On(prep, extras.container, 0, 0.16f, 1.5f, Fuel.Clutter, -12);
+        if (Extra()) layout.On(prep, extras.towel, 0.3f, 0.1f, fuel: Fuel.Clutter);
+        if (Extra()) layout.On(prep, extras.mug, -0.24f, 0.24f);
+        if (Extra()) layout.On(prep, extras.bottle, 0.23f, -0.26f);
+
+        int runs = Mathf.Min(3, Mathf.CeilToInt(layout.tiles.Count / 16f * clutterAmount));
+        for (int i = 0; i < runs; i++)
+        {
+            var counter = layout.Wall(counterPrefab, Fuel.Counter, near: prep);
+            if (counter == null) break;
+            layout.On(counter, i == 0 ? extras.dishRack : extras.plates, -0.24f, -0.12f);
+            if (Extra()) layout.On(counter, extras.bowl, 0.07f, 0.17f);
+            if (Extra()) layout.On(counter, extras.mug, 0.32f, 0, yaw: 36);
+            if (Extra()) layout.At(extras.stool, counter.Offset(0.65f, counter.Depth / 2 + 0.3f), -counter.forward);
+        }
+        if (Extra()) layout.Wall(extras.cabinet);
+        if (Extra() && layout.tiles.Count >= 42)
+        {
+            var island = layout.Center(counterPrefab, Fuel.Counter);
+            if (island == null) return;
+            for (int i = -1; i <= 1; i++)
+            {
+                layout.At(extras.stool, island.Offset(i * 0.8f, island.Depth / 2 + 0.32f), -island.forward);
+                layout.On(island, extras.plate, 0.28f * i, 0.22f);
+                layout.On(island, extras.mug, 0.28f * i + 0.09f, 0.12f);
+            }
+            layout.On(island, extras.bowl, -0.21f, -0.22f);
+            layout.On(island, extras.towel, 0.14f, -0.2f, fuel: Fuel.Clutter, yaw: 12);
+        }
+        else if (layout.tiles.Count > 16 && Extra()) TableAndChairs(layout, extras.desk, 2);
+    }
+
+    private void DiningRoom(InteriorLayout layout)
+    {
+        if (!TableAndChairs(layout, diningTablePrefab, 6)) TableAndChairs(layout, extras.desk, 4);
+        var buffet = layout.Wall(shelfPrefab) ?? layout.Wall(extras.sideboard);
+        layout.On(buffet, extras.plates, -0.22f);
+        if (Extra()) layout.On(buffet, extras.bowl, 0.09f);
+        if (Extra()) layout.On(buffet, extras.bottle, 0.32f);
+        if (Extra()) layout.Wall(extras.cabinet);
+    }
+
+    private bool TableAndChairs(InteriorLayout layout, GameObject prefab, int seats)
+    {
+        var table = layout.Center(prefab, Fuel.Furniture);
+        if (table == null) return false;
+        foreach (int side in new[] { -1, 1 })
+        {
+            for (int i = 0; i < seats / 2; i++)
+            {
+                float slot = (i + 0.5f) / (seats / 2) - 0.5f;
+                float pull = Extra(0.3f) ? 0.56f : 0.3f;
+                layout.At(chairPrefab, table.Offset(slot * table.Width, side * (table.Depth / 2 + pull)),
+                          -side * table.forward);
+                if (!Extra(0.85f)) continue;
+                var plate = layout.On(table, extras.plate, slot, side * 0.27f);
+                if (Extra(0.4f)) layout.On(plate, extras.fruit, scale: 0.3f);
+                layout.On(table, extras.mug, slot + 0.09f, side * 0.09f, yaw: side * 38);
+            }
+        }
+        return true;
+    }
+
+    private void Bathroom(InteriorLayout layout)
+    {
+        var vanity = layout.Wall(sinkAndToiletPrefab, Fuel.None);
+        if (vanity == null)
+        {
+            layout.Wall(extras.toilet, Fuel.None);
+            layout.Wall(extras.sink, Fuel.None, 0.72f);
+        }
+        layout.Wall(tubPrefab, Fuel.None);
+        if (Extra()) layout.Wall(extras.brush, Fuel.None, 0.28f, near: vanity);
+        var laundry = layout.Wall(extras.washer, Fuel.Electrical, 0.85f, yaw: 180) ?? layout.Wall(extras.narrowDresser);
+        layout.On(laundry, extras.towel, 0, 0, 1, Fuel.Clutter);
+        if (Extra()) layout.On(laundry, extras.roll, 0, -0.32f, 0.45f);
+        layout.Center(rug3Prefab, Fuel.None, Kind.Rug);
+    }
+
+    private void AddFloorClutter(InteriorLayout layout, ref int looseLeft)
+    {
+        bool hall = layout.room.RoomType == "Hallway";
+        bool kitchen = layout.room.RoomType is "Kitchen" or "Dining Room";
+        if (Extra() && layout.tiles.Count >= 8)
+        {
+            var bin = layout.Wall(extras.drawer, Fuel.Clutter, 1.32f);
+            if (bin != null && !kitchen) layout.On(bin, extras.towel, scale: 1.1f, fuel: Fuel.Clutter);
+        }
+        int count = Mathf.Min(looseLeft, layout.tiles.Count >= 22 || hall ? 2 : 1);
+        if (count == 0 || !Extra()) return;
+        var options = kitchen ? new[] { extras.stool, extras.container, extras.bottle }
+                    : hall || layout.room.RoomType == "Living Room" ? new[] { extras.skateboard, extras.drawer, extras.stool }
+                    : new[] { extras.drawer, extras.container, extras.towel };
+        // Favour the traffic just inside an entrance, without occupying the threshold itself.
+        int first = Random.Range(0, options.Length);
+        var spots = layout.tiles.OrderBy(t => layout.room.DoorTiles.Any(d => (t - d).sqrMagnitude <= 4) ? 0 : 1);
+        for (int i = 0; i < count; i++)
+        {
+            GameObject item = options[(first + i) % options.Length];
+            if (item == null) continue;
+            float scale = item == extras.container ? 1.65f : 1;
+            float angle = Random.Range(-35f, 35f);
+            foreach (var tile in spots)
+            {
+                if (layout.At(item, layout.Point(tile), Vector3.forward, Fuel.None, scale, Kind.Loose, angle) == null)
+                    continue;
+                looseLeft--;
+                break;
             }
         }
     }
 
-    #endregion
+    private void ApplyFloor(RoomGeneration.RoomData room, bool carpet)
+    {
+        var floor = room.RoomObject.transform.Find("Floors");
+        if (floor == null || !floor.TryGetComponent(out MeshRenderer renderer)) return;
+        var material = room.RoomType is "Kitchen" or "Bathroom"
+            ? (Random.value > 0.5f ? tileMaterial : woodMaterial)
+            : (carpet ? carpetMaterial : woodMaterial);
+        if (material != null) renderer.sharedMaterial = material;
+    }
+
+    private static void Spawn(InteriorLayout layout, Piece piece)
+    {
+        var parent = layout.room.RoomObject.transform;
+        var go = Instantiate(piece.prefab, parent);
+        layout.room.Furnishings.Add(go);
+        piece.instance = go;
+        go.transform.localScale = piece.scale;
+        go.transform.rotation = piece.rotation;
+        go.transform.position = piece.bounds.center - go.transform.TransformVector(piece.local.center);
+
+        // Keep authored haptic shapes. Replace imported physics (including oversized rug colliders)
+        // with one fitted box for each job instead of rigidbodies on the individual model parts.
+        foreach (var collider in go.GetComponentsInChildren<Collider>(true))
+            if (!PlayerBlocker.IsShape(collider)) DestroyImmediate(collider);
+        foreach (var renderer in go.GetComponentsInChildren<Renderer>())
+        {
+            renderer.gameObject.layer = LayerMask.NameToLayer("Furniture");
+            if (piece.kind != Kind.Furniture)
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+        // A shadowed point light consumes six shadow maps. Keep the lamp light without the
+        // per-lamp shadow pass on the standalone headset.
+        foreach (var light in go.GetComponentsInChildren<Light>()) light.shadows = LightShadows.None;
+        go.layer = LayerMask.NameToLayer("Furniture");
+        if (piece.kind == Kind.Furniture)
+            PlayerBlocker.AddTo(go);
+        else if (piece.kind != Kind.Rug)
+        {
+            var box = go.AddComponent<BoxCollider>();
+            box.center = piece.local.center;
+            box.size = piece.local.size;
+        }
+
+        if (piece.kind != Kind.Loose) return;
+        go.layer = LayerMask.NameToLayer("Ignore Raycast");
+        var body = go.AddComponent<Rigidbody>();
+        body.useGravity = false;
+        body.linearDamping = 4.5f;
+        body.angularDamping = 7f;
+        body.constraints = RigidbodyConstraints.FreezePositionY | RigidbodyConstraints.FreezeRotationX |
+                           RigidbodyConstraints.FreezeRotationZ;
+        go.AddComponent<RealtimeView>();
+        var sync = go.AddComponent<RealtimeTransform>();
+        sync.maintainOwnershipWhileSleeping = false;
+        sync.syncScale = false;
+        ProceduralFire.RefreshNetworkView(go);
+    }
 }

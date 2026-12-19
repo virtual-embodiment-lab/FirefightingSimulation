@@ -273,7 +273,8 @@ public sealed class ThermalRadiationManager : MonoBehaviour
             targetRenderer = nearby.GetComponentInChildren<Renderer>();
         if (targetRenderer == null)
             targetRenderer = nearby.GetComponentInParent<Renderer>();
-        if (!IsEligibleReceiver(targetRenderer))
+        // A compound prop can have its collider on the root and its heat receiver on a child mesh.
+        if (!IsEligibleReceiver(targetRenderer) || targetRenderer.TryGetComponent<HazardTemperature>(out _))
             return false;
 
         targetRenderer.gameObject.AddComponent<HazardTemperature>();

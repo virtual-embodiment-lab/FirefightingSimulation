@@ -1851,7 +1851,8 @@ public class IgnisSmokeDiffusion : MonoBehaviour
         IndexCells(room);
         if (containSmoke)
         {
-            List<SmokeRoomClipVolumes.Room> boxes = MeasureRooms(room);
+            var floorPlan = front.fire.GetComponentInParent<GeneratedSmokeFloor>();
+            var boxes = floorPlan != null ? floorPlan.Boxes : MeasureRooms(room);
             SmokeRoomClipVolumes.SetRooms(front, boxes);
             AssignRoomGroups(room, boxes);
             room.boxes = boxes;

@@ -382,6 +382,16 @@ public class HazardTaggingEditor : Editor
         HazardTagging script = (HazardTagging)target;
         GUILayout.Space(15);
 
+        // Scanning or clearing tags would remove the profiles referenced by the generated schedule.
+        if (script.hazardRoom != null && script.hazardRoom.TryGetComponent(out HouseLayoutData data) &&
+            data.generatedTimeline != null)
+        {
+            EditorGUILayout.HelpBox("This house uses a generated fire schedule. To tag hazards separately, disable Generate Fire Spread on Room Decoration and rebuild from the seed.", MessageType.Info);
+            if (GUILayout.Button("View Fire Schedule"))
+                Selection.activeGameObject = data.generatedTimeline.gameObject;
+            return;
+        }
+
         if (script.mode == HazardTagging.TaggingMode.AutoTagging)
         {
             GUI.backgroundColor = new Color(0.3f, 0.6f, 0.9f);

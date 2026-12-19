@@ -1675,10 +1675,11 @@ namespace Ignis
 
         private void UpdateVFX()
         {
-            List<int> destroyIndexes = new List<int>();
             for (int i = 0; i < fires.Count; i++)
             {
                 VisualEffect fire = fires[i];
+                // Normcore can replace a fire's model during teardown after its VFX has gone.
+                if (!fire) continue;
 
                 if (fire.HasFloat("Spread_radius"))
                 {

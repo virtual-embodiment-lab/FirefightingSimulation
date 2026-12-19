@@ -144,9 +144,20 @@ public class RoomGeneration : MonoBehaviour
     public class RoomData
     {
         public HashSet<Vector2Int> Tiles;
+        public HashSet<Vector2Int> FloorTiles;
         public GameObject RoomObject;
         public string RoomType;
-        public HashSet<Vector2Int> DoorTiles;
+        public HashSet<Vector2Int> DoorTiles = new HashSet<Vector2Int>();
+        public readonly List<(RoomData room, Vector2Int exit, Vector2Int entry)> Connections = new();
+        public readonly List<GameObject> Furnishings = new();
+
+        public void Connect(RoomData other, Vector2Int exit, Vector2Int entry)
+        {
+            Connections.Add((other, exit, entry));
+            other.Connections.Add((this, entry, exit));
+            DoorTiles.Add(exit);
+            other.DoorTiles.Add(entry);
+        }
     }
 
     [HideInInspector]
@@ -384,7 +395,7 @@ public class RoomGeneration : MonoBehaviour
     public void RestoreGeneratorTransform()
     {
         this.gameObject.transform.position = new Vector3(-0.05f, 2.071f, 2.0136f);
-        this.gameObject.transform.rotation = new Quaternion(0f, 0f, 0f, 0f);
+        this.gameObject.transform.rotation = Quaternion.identity;
         this.gameObject.transform.localScale = new Vector3(1.4419f, 1.4419f, 1.4419f);
     }
 
@@ -434,6 +445,27 @@ public class RoomGeneration : MonoBehaviour
     #region Main Method
     public void GenerateAllRooms(bool useRandomSeed = true) // default to true so we generate a new house every time
     {
+        Random.State previous = Random.state;
+        if (useRandomSeed) currentSeed = System.DateTime.Now.GetHashCode();
+        try
+        {
+            // Retrying a rejected floor plan must produce the same result on replay.
+            for (int attempt = 0; attempt < 50; attempt++, currentSeed++)
+            {
+                Random.InitState(currentSeed);
+                if (TryGenerateHouse()) return;
+                DestroyImmediate(houseParent);
+            }
+            Debug.LogError("Could not generate a connected house in 50 attempts. Check the room and floor dimensions.", this);
+        }
+        finally
+        {
+            Random.state = previous;
+        }
+    }
+
+    private bool TryGenerateHouse()
+    {
         // Clear previous generation (optional, if calling multiple times)
         if (destroyPreviousGeneration)
         {
@@ -455,23 +487,13 @@ public class RoomGeneration : MonoBehaviour
         frontWallDirection = "";
         // Reset the stairwell logic
         activeStairwellFootprint = null;
-        bool localOpenBottomDecision = (Random.value > 0.5f);
+        bool localOpenBottomDecision = new System.Random(currentSeed).Next(2) == 1;
         stairwellIsOpenBottom = localOpenBottomDecision;
         //stairwellIsOpenBottom = false;
         stairwellOpenBottomY = -999;
 
         // Ensure the RoomGeneration object is set to the original transform values (in case it was accidentally moved)
         RestoreGeneratorTransform();
-
-        // Now that we've cleared all the lists/data, start a new seed
-        if (useRandomSeed) // by default, this is true and it only changes if we've passed false in house layout + a specific seed
-        {
-            currentSeed = System.DateTime.Now.GetHashCode();
-        }
-        // Since Random produces numbers in such a way that they jump around by a given amount in a way that appears random
-        // when initialized with a specific number, any Random calls will produce the same layout every time, tying it to that number
-        // All Random calls/nums produced in this generation will be tied to the seed hash we've passed it for the current date+time
-        Random.InitState(currentSeed);
 
         // Create a master House parent to hold the layout in
         houseParent = new GameObject("House");
@@ -484,6 +506,7 @@ public class RoomGeneration : MonoBehaviour
 
         // Generate the overall layout of the house/house borders
         HashSet<Vector2Int> houseLayout = GenerateHouseLayout();
+        if (houseLayout == null) return false;
 
         // Determine the load bearing walls that need to be replicated based on the layout
         HashSet<string> loadBearingWalls = (numberOfFloors > 1)
@@ -499,6 +522,7 @@ public class RoomGeneration : MonoBehaviour
         if (numberOfFloors > 1)
         {
             DetermineGlobalStairwell(houseLayout, out globalStairwellFootprint, out globalStairTile);
+            if (globalStairwellFootprint == null) return false;
             activeStairwellFootprint = globalStairwellFootprint;
         }
 
@@ -520,6 +544,9 @@ public class RoomGeneration : MonoBehaviour
         {
             rooms = SubdivideHouse(houseLayout, numberOfRooms); // Else, just subdivide the house in the standard fashion
         }
+
+        RoomData previousStairwell = null;
+        var decorator = GetComponent<RoomDecoration>();
 
         // Start the base roof height at 0 (global 0)
         float roofHeight = 0;
@@ -567,7 +594,8 @@ public class RoomGeneration : MonoBehaviour
             }
             else
             {
-                floorRooms = rooms; // If identicalFloors is true, we skip new subdivision so the layout remains the same on all floors
+                // Carving the stairs must not edit the template or any earlier floor.
+                floorRooms = rooms.Select(tiles => new HashSet<Vector2Int>(tiles)).ToList();
             }
 
             // If we had created slim long hallways, chop them up into nooks
@@ -590,8 +618,7 @@ public class RoomGeneration : MonoBehaviour
                 if (!hasMainSpace)
                 {
                     Debug.LogWarning("Generation failed Main Space code. Restarting generation.");
-                    GenerateAllRooms(); // Recursive restart
-                    return;
+                    return false;
                 }
             }
 
@@ -625,6 +652,16 @@ public class RoomGeneration : MonoBehaviour
             if (stairwellRoom != null)
             {
                 ForceStairwellDoors(floor, globalStairTile, globalStairwellFootprint, floorDoors);
+                if (floor == 0 && stairwellIsOpenBottom)
+                {
+                    // The open landing removes only its south wall. Record those exact openings too.
+                    for (int x = 0; x < 2; x++)
+                    {
+                        var tile = new Vector2Int(globalStairTile.x + x, stairwellOpenBottomY);
+                        if (houseLayout.Contains(tile + Vector2Int.down))
+                            floorDoors.Add(GetEdgeKey(tile, tile + Vector2Int.down));
+                    }
+                }
             }
 
             // Spawn the ramp using the globally locked tile
@@ -632,11 +669,10 @@ public class RoomGeneration : MonoBehaviour
                 SpawnStairs(globalStairTile, roofHeight, floorParent.transform, stairDepth);
 
             // Validation step for egress door access condition
-            if (!ValidateEgressPath(floorRooms, floorDoors, mainDoorTile, floor))
+            if (!ValidateEgressPath(floorRooms, floorDoors, mainDoorTile))
             {
                 Debug.LogWarning("Generation failed to create unobstructed egress door. Restarting generation.");
-                GenerateAllRooms(); // Recursive restart
-                return;
+                return false;
             }
 
             // Precalculate ALL windows for the entire floor at once
@@ -649,28 +685,14 @@ public class RoomGeneration : MonoBehaviour
             // Run the validation pass to force windows into enclosed priority rooms
             ValidateRequiredRoomWindows(floorRooms, roomTypes, allFloorWindows);
 
+            var roomAt = new Dictionary<Vector2Int, RoomData>();
+            // Furniture can be added later from the inspector without rebuilding the floor.
+            var smokeFloor = decorator != null && decorator.generateFireSpread
+                ? floorParent.AddComponent<GeneratedSmokeFloor>() : null;
             // Build at the current roofHeight
             for (int i = 0; i < floorRooms.Count; i++)
             {
                 stairwellIsOpenBottom = localOpenBottomDecision;
-
-                // Filter the floor-wide door strings down to Vector2Int coordinates inside this specific room
-                HashSet<Vector2Int> roomDoorTiles = GetDoorTilesForRoom(floorDoors, floorRooms[i]);
-
-                // The front door and an open-bottomed stairwell aren't in floorDoors, but furniture must not block them either
-                if (floor == 0)
-                {
-                    if (floorRooms[i].Contains(mainDoorTile)) roomDoorTiles.Add(mainDoorTile);
-
-                    if (stairwellIsOpenBottom && stairwellOpenBottomY != -999)
-                    {
-                        for (int x = 0; x < 2; x++)
-                        {
-                            Vector2Int stairEntryTile = new Vector2Int(globalStairTile.x + x, stairwellOpenBottomY - 1);
-                            if (floorRooms[i].Contains(stairEntryTile)) roomDoorTiles.Add(stairEntryTile);
-                        }
-                    }
-                }
 
                 // Fetch the assigned type
                 string assignedType = roomTypes[floorRooms[i]];
@@ -684,9 +706,26 @@ public class RoomGeneration : MonoBehaviour
                 // Rename object for easy hierarchy reading
                 builtRoom.name = $"Room_{i} [{assignedType}]";
 
-                // Add the room to our list of generated rooms so we can pass it to the decorator later
-                allGeneratedRooms.Add(new RoomData { Tiles = floorRooms[i], RoomObject = builtRoom, RoomType = assignedType, DoorTiles = roomDoorTiles });
+                var room = new RoomData { Tiles = floorRooms[i], FloorTiles = allHouseOccupiedTiles, RoomObject = builtRoom, RoomType = assignedType };
+                allGeneratedRooms.Add(room);
+                smokeFloor?.AddRoom(room, i, wallHeight - 0.5f);
+                foreach (var tile in room.Tiles) roomAt.Add(tile, room);
+                if (assignedType == "Stairwell")
+                {
+                    previousStairwell?.Connect(room, globalStairTile, globalStairTile);
+                    previousStairwell = room;
+                }
             }
+
+            // Preserve the actual pair across each opening. Adjacent rooms can share a long solid wall.
+            foreach (var door in floorDoors)
+            {
+                var (a, b) = ParseDoor(door);
+                if (roomAt.TryGetValue(a, out var left) && roomAt.TryGetValue(b, out var right) && left != right)
+                    left.Connect(right, a, b);
+            }
+            if (floor == 0 && roomAt.TryGetValue(mainDoorTile, out var entry))
+                entry.DoorTiles.Add(mainDoorTile);
 
             // Get the highest point in all room roofs and build off that for the next floor
             roofHeight = GetHighestRoofPoint();
@@ -705,7 +744,6 @@ public class RoomGeneration : MonoBehaviour
         ToggleRoofTransparency();
 
         // Decorate the house after it has been fully generated
-        RoomDecoration decorator = GetComponent<RoomDecoration>();
         if (decorator != null)
             decorator.DecorateRooms(allGeneratedRooms, houseParent);
 
@@ -714,6 +752,7 @@ public class RoomGeneration : MonoBehaviour
         if (!Application.isPlaying)
             DetachStaleOcclusionData();
 #endif
+        return true;
     }
     #endregion
 
@@ -1153,8 +1192,7 @@ public class RoomGeneration : MonoBehaviour
 
         if (!breakMinimumUnitSize && areaSqFeet < 190f)
         {
-            // Footprint is too small for code, run it again
-            return GenerateHouseLayout();
+            return null; // Let the bounded retry loop pick another footprint.
         }
 
         return coords;
@@ -1165,7 +1203,8 @@ public class RoomGeneration : MonoBehaviour
     // The looping logic to continuously call for splitting the space in the house
     List<HashSet<Vector2Int>> SubdivideHouse(HashSet<Vector2Int> layout, int targetRoomCount)
     {
-        List<HashSet<Vector2Int>> rooms = new List<HashSet<Vector2Int>> { layout };
+        // An unsplit room is still carved for stairs. Keep the shared floor outline intact.
+        List<HashSet<Vector2Int>> rooms = new List<HashSet<Vector2Int>> { new HashSet<Vector2Int>(layout) };
 
         int attempts = 0;
         // Keep looping until we hit our target room count or get stuck
@@ -2153,11 +2192,7 @@ public class RoomGeneration : MonoBehaviour
         List<string> doorsToRemove = new List<string>();
         foreach (var door in floorDoors)
         {
-            string[] parts = door.Split('_');
-            string[] p1 = parts[0].Split(',');
-            string[] p2 = parts[1].Split(',');
-            Vector2Int t1 = new Vector2Int(int.Parse(p1[0]), int.Parse(p1[1]));
-            Vector2Int t2 = new Vector2Int(int.Parse(p2[0]), int.Parse(p2[1]));
+            var (t1, t2) = ParseDoor(door);
 
             bool t1In = stairwellFootprint.Contains(t1);
             bool t2In = stairwellFootprint.Contains(t2);
@@ -2368,7 +2403,7 @@ public class RoomGeneration : MonoBehaviour
     }
 
     // Validates if the path to the main egress door is continuous and unobstructed
-    bool ValidateEgressPath(List<HashSet<Vector2Int>> rooms, HashSet<string> doors, Vector2Int egressDoorTile, int floor)
+    bool ValidateEgressPath(List<HashSet<Vector2Int>> rooms, HashSet<string> doors, Vector2Int egressDoorTile)
     {
         HashSet<Vector2Int> walkableTiles = new HashSet<Vector2Int>();
         foreach (var room in rooms) walkableTiles.UnionWith(room);
@@ -2398,23 +2433,7 @@ public class RoomGeneration : MonoBehaviour
                     // If they are in different rooms, check if a door exists between them
                     bool hasDoor = doors.Contains(GetEdgeKey(current, neighbor));
 
-                    bool isOpenStairwell = false;
-                    if (floor == 0 && stairwellIsOpenBottom && stairwellOpenBottomY != -999)
-                    {
-                        // Is the current tile part of the stairwell's bottom landing?
-                        bool currentIsLanding = activeStairwellFootprint.Contains(current) && current.y == stairwellOpenBottomY;
-
-                        // Is the neighbor tile part of the stairwell's bottom landing?
-                        bool neighborIsLanding = activeStairwellFootprint.Contains(neighbor) && neighbor.y == stairwellOpenBottomY;
-
-                        // If we are moving TO or FROM the landing tiles, the "wall" is open
-                        if (currentIsLanding || neighborIsLanding)
-                        {
-                            isOpenStairwell = true;
-                        }
-                    }
-
-                    if (sameRoom || hasDoor || isOpenStairwell)
+                    if (sameRoom || hasDoor)
                     {
                         visited.Add(neighbor);
                         queue.Enqueue(neighbor);
@@ -2773,15 +2792,14 @@ public class RoomGeneration : MonoBehaviour
         MeshCollider mc = parent.AddComponent<MeshCollider>();
         mc.sharedMesh = combinedMesh;
 
-        // Add a FireProfileController and a BoxCollider so that walls, floors, and ceilings can be flammable
-        FireProfileController fireController = FireProfileController.AddTo(parent);
-
-        // Grab the collider from the controller
-        BoxCollider fireBox = fireController.collider;
-
-        // Size the collider to match the newly combined mesh dimensions as closely as possible
-        fireBox.center = combinedMesh.bounds.center;
-        fireBox.size = combinedMesh.bounds.size;
+        // A single bounding box around all four walls fills the room. It would ignite everything
+        // inside and bypass the generated timeline. Only the legacy hazard workflow uses these boxes.
+        if (!TryGetComponent(out RoomDecoration decoration) || !decoration.generateFireSpread)
+        {
+            FireProfileController fireController = FireProfileController.AddTo(parent);
+            fireController.collider.center = combinedMesh.bounds.center;
+            fireController.collider.size = combinedMesh.bounds.size;
+        }
 
         // Remove the old individual cube objects
         for (int i = parent.transform.childCount - 1; i >= 0; i--)
@@ -3186,29 +3204,11 @@ public class RoomGeneration : MonoBehaviour
         };
     }
 
-    private HashSet<Vector2Int> GetDoorTilesForRoom(HashSet<string> doorStrings, HashSet<Vector2Int> roomTiles)
+    private static (Vector2Int, Vector2Int) ParseDoor(string key)
     {
-        HashSet<Vector2Int> doorTiles = new HashSet<Vector2Int>();
-
-        foreach (string doorStr in doorStrings)
-        {
-            // Extracts all coordinate integers from the string key
-            var matches = System.Text.RegularExpressions.Regex.Matches(doorStr, @"-?\d+");
-            for (int i = 0; i < matches.Count - 1; i += 2)
-            {
-                Vector2Int candidate = new Vector2Int(
-                    int.Parse(matches[i].Value),
-                    int.Parse(matches[i + 1].Value)
-                );
-
-                if (roomTiles.Contains(candidate))
-                {
-                    doorTiles.Add(candidate);
-                }
-            }
-        }
-
-        return doorTiles;
+        var parts = key.Split(',', '_');
+        return (new Vector2Int(int.Parse(parts[0]), int.Parse(parts[1])),
+                new Vector2Int(int.Parse(parts[2]), int.Parse(parts[3])));
     }
 
     #endregion

@@ -137,6 +137,7 @@ public class HouseLayoutManager : MonoBehaviour
         gen.wallMaterial = settings.wallMaterial;
         gen.ceilingMaterial = settings.ceilingMaterial;
         gen.yardMaterial = settings.yardMaterial;
+        HouseLayoutData.ApplyInterior(settings, gen);
     }
 }
 

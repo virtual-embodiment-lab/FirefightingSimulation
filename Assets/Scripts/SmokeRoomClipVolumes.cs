@@ -33,6 +33,7 @@ public static class SmokeRoomClipVolumes
     static readonly int FadeId = Shader.PropertyToID("_SmokeRoomFade");
 
     static readonly Dictionary<object, List<Room>> roomsByOwner = new Dictionary<object, List<Room>>();
+    static readonly HashSet<List<Room>> uploaded = new();
     static readonly List<Room> uploadOrder = new List<Room>();
     static readonly Vector4[] centers = new Vector4[MaxRooms];
     static readonly Vector4[] extents = new Vector4[MaxRooms];
@@ -57,7 +58,9 @@ public static class SmokeRoomClipVolumes
 
     public static void SetRooms(object owner, List<Room> rooms)
     {
-        roomsByOwner[owner] = new List<Room>(rooms);
+        // Lists are read-only after registration. Generated fires use one list per floor so that
+        // removing one owner doesn't drop the rooms still needed by another fire.
+        roomsByOwner[owner] = rooms;
         Upload();
     }
 
@@ -81,8 +84,10 @@ public static class SmokeRoomClipVolumes
     static void Upload()
     {
         uploadOrder.Clear();
+        uploaded.Clear();
         foreach (List<Room> rooms in roomsByOwner.Values)
         {
+            if (!uploaded.Add(rooms)) continue;
             int ownerStart = uploadOrder.Count;
             uploadOrder.AddRange(rooms);
             uploadOrder.Sort(ownerStart, rooms.Count, Comparer<Room>.Create((a, b) => a.group.CompareTo(b.group)));

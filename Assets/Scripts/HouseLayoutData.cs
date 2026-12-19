@@ -1,3 +1,6 @@
+using System.Linq;
+using Normal.Realtime;
+using Unity.XR.CoreUtils;
 using UnityEngine;
 
 public class HouseLayoutData : MonoBehaviour
@@ -46,10 +49,58 @@ public class HouseLayoutData : MonoBehaviour
         public Material wallMaterial;
         public Material ceilingMaterial;
         public Material yardMaterial;
+
+        // Older layout slots have no decoration settings and keep the current inspector choices.
+        public bool hasInterior;
+        public float clutterAmount;
+        public int maxLooseItems;
+        public bool generateFireSpread;
+        public int maxFireTargets;
+        public float firstSpreadSeconds;
+        public float lastSpreadSeconds;
     }
 
     [HideInInspector]
     public HouseSettings settings; // holds them all
+
+    [HideInInspector] public FireSpreadTimeline generatedTimeline;
+
+    private void Start()
+    {
+        if (!settings.hasInterior || settings.maxLooseItems <= 0) return;
+        var items = GetComponentsInChildren<Rigidbody>()
+            .Where(body => !body.isKinematic && body.TryGetComponent<RealtimeTransform>(out _)).ToArray();
+        if (items.Length == 0) return;
+        var session = FindFirstObjectByType<Realtime>();
+        foreach (var rig in FindObjectsByType<XROrigin>(FindObjectsSortMode.None))
+        {
+            if (rig.gameObject.scene != gameObject.scene || !rig.TryGetComponent<CharacterController>(out _)) continue;
+            if (!rig.TryGetComponent(out PushPhysics push)) push = rig.gameObject.AddComponent<PushPhysics>();
+            push.IncludeGeneratedItems(items, session);
+        }
+    }
+
+    public void CaptureInterior(RoomDecoration decor)
+    {
+        settings.hasInterior = true;
+        settings.clutterAmount = decor.clutterAmount;
+        settings.maxLooseItems = decor.maxLooseItems;
+        settings.generateFireSpread = decor.generateFireSpread;
+        settings.maxFireTargets = decor.maxFireTargets;
+        settings.firstSpreadSeconds = decor.firstSpreadSeconds;
+        settings.lastSpreadSeconds = decor.lastSpreadSeconds;
+    }
+
+    public static void ApplyInterior(HouseSettings settings, RoomGeneration gen)
+    {
+        if (!settings.hasInterior || !gen.TryGetComponent(out RoomDecoration decor)) return;
+        decor.clutterAmount = settings.clutterAmount;
+        decor.maxLooseItems = settings.maxLooseItems;
+        decor.generateFireSpread = settings.generateFireSpread;
+        decor.maxFireTargets = settings.maxFireTargets;
+        decor.firstSpreadSeconds = settings.firstSpreadSeconds;
+        decor.lastSpreadSeconds = settings.lastSpreadSeconds;
+    }
 
     // Allows us to grab the settings of a particular layout that's been passed along to us, given its gen info and seed
     public void CaptureSettings(RoomGeneration gen, int layoutSeed, string defaultName)
@@ -97,6 +148,7 @@ public class HouseLayoutData : MonoBehaviour
             ceilingMaterial = gen.ceilingMaterial,
             yardMaterial = gen.yardMaterial
         };
+        if (gen.TryGetComponent(out RoomDecoration decor)) CaptureInterior(decor);
     }
 
     // Passes all the necessary numbers and logic to make a particular house layout into the generation object
@@ -138,5 +190,6 @@ public class HouseLayoutData : MonoBehaviour
         gen.wallMaterial = settings.wallMaterial;
         gen.ceilingMaterial = settings.ceilingMaterial;
         gen.yardMaterial = settings.yardMaterial;
+        ApplyInterior(settings, gen);
     }
 }

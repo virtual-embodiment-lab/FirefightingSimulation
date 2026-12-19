@@ -32,6 +32,7 @@ internal sealed class InteriorLayout
     public readonly List<Vector2Int> tiles;
     public readonly float floor;
     public readonly float ceiling;
+    private readonly Vector3 center;
     private readonly Dictionary<GameObject, Bounds> measurements;
     private readonly List<(Vector3 center, Vector3 forward, float wallInset)> walls = new();
     private readonly List<Bounds> windows = new();
@@ -61,6 +62,7 @@ internal sealed class InteriorLayout
 
         // Include both faces of corners. Half-tile centres let even-width pieces fit a short wall.
         var centroid = new Vector2((float)room.Tiles.Average(t => t.x), (float)room.Tiles.Average(t => t.y));
+        center = new Vector3(centroid.x, floor, centroid.y);
         tiles = room.Tiles.OrderBy(t => ((Vector2)t - centroid).sqrMagnitude).ToList();
         foreach (var tile in tiles)
         foreach (var dir in Directions)
@@ -124,19 +126,22 @@ internal sealed class InteriorLayout
             if (piece == null) return null;
             float gap = kind == Kind.Wall ? spot.wallInset + 0.002f : 0.11f;
             var pos = spot.center + spot.forward * (gap + piece.Depth / 2);
-            if (Reserve(piece, pos, floor + mountHeight)) return piece;
+            if (Reserve(piece, pos, floor + mountHeight, faceSeating)) return piece;
         }
         return null;
     }
 
-    public Piece Center(GameObject prefab, Fuel fuel, Kind kind = Kind.Furniture, float scale = 1f)
+    public Piece Center(GameObject prefab, Fuel fuel, Kind kind = Kind.Furniture, float scale = 1f, bool turn = false)
     {
-        foreach (var forward in new[] { Vector3.forward, Vector3.right })
+        var along = Measure(prefab, turn ? Vector3.right : Vector3.forward, kind, fuel, scale);
+        var across = Measure(prefab, turn ? Vector3.forward : Vector3.right, kind, fuel, scale);
+        if (along == null || across == null) return null;
+        if (Reserve(along, center, floor)) return along;
+        if (Reserve(across, center, floor)) return across;
+        foreach (var tile in tiles)
         {
-            var piece = Measure(prefab, forward, kind, fuel, scale);
-            if (piece == null) return null;
-            foreach (var tile in tiles)
-                if (Reserve(piece, Point(tile), floor)) return piece;
+            if (Reserve(along, Point(tile), floor)) return along;
+            if (Reserve(across, Point(tile), floor)) return across;
         }
         return null;
     }
@@ -161,7 +166,7 @@ internal sealed class InteriorLayout
         return Reserve(piece, pos, support.bounds.max.y + 0.002f) ? piece : null;
     }
 
-    private bool Reserve(Piece piece, Vector3 pos, float bottom)
+    private bool Reserve(Piece piece, Vector3 pos, float bottom, bool needsClearWall = false)
     {
         pos.y = bottom + piece.bounds.extents.y;
         piece.bounds.center = pos;
@@ -173,7 +178,8 @@ internal sealed class InteriorLayout
             foreach (Bounds window in windows)
             {
                 var zone = window;
-                if (room.RoomType == "Kitchen") zone.Encapsulate(new Vector3(zone.center.x, floor, zone.center.z));
+                if (needsClearWall || room.RoomType == "Kitchen" && piece.fuel != Fuel.Counter)
+                    zone.Encapsulate(new Vector3(zone.center.x, floor, zone.center.z));
                 if (zone.Intersects(box)) return false;
             }
             // Keep the area over the range free and avoid hanging art behind a screen.

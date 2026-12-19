@@ -54,6 +54,8 @@ public class RoomGeneration : MonoBehaviour
     public int wallHeight = 3;
 
     [Header("Layout Complexity")]
+    [Tooltip("Plan shared access, bedrooms, bathrooms and kitchen together for ordinary one- and two-story homes with 4–8 rooms. Other layouts use general subdivision.")]
+    public bool residentialLayout = true;
     public int numberOfRooms = 5;
     public int numberOfFloors = 2;
     public bool identicalFloors = false;
@@ -505,21 +507,22 @@ public class RoomGeneration : MonoBehaviour
         layoutData.CaptureSettings(this, currentSeed, $"House_Layout_{currentSeed}");
 
         // Generate the overall layout of the house/house borders
-        HashSet<Vector2Int> houseLayout = GenerateHouseLayout();
+        var home = ResidentialPlan.Create(this, stairDepth + 4);
+        HashSet<Vector2Int> houseLayout = home?.outline ?? GenerateHouseLayout();
         if (houseLayout == null) return false;
 
         // Determine the load bearing walls that need to be replicated based on the layout
-        HashSet<string> loadBearingWalls = (numberOfFloors > 1)
+        HashSet<string> loadBearingWalls = (home == null && numberOfFloors > 1)
             ? DetectLoadBearingWalls(houseLayout)
             : new HashSet<string>();
 
         allHouseOccupiedTiles = new HashSet<Vector2Int>(houseLayout); // Save the layout so the wall-spawning logic knows where the outside of the house is
 
         // Lock in the stairwell BEFORE subdividing floors
-        Vector2Int globalStairTile = new Vector2Int(-999, -999);
+        Vector2Int globalStairTile = home?.stairTop ?? new Vector2Int(-999, -999);
         HashSet<Vector2Int> globalStairwellFootprint = null;
 
-        if (numberOfFloors > 1)
+        if (home == null && numberOfFloors > 1)
         {
             DetermineGlobalStairwell(houseLayout, out globalStairwellFootprint, out globalStairTile);
             if (globalStairwellFootprint == null) return false;
@@ -529,8 +532,13 @@ public class RoomGeneration : MonoBehaviour
         // Create a new floorplan and allow us to try generating a hallway on floor one
         List<HashSet<Vector2Int>> rooms = new List<HashSet<Vector2Int>>();
 
-        // Subdivide the house layout into the desired num of rooms
-        if (generateHallways && Random.value <= hallwayChance && GenerateHallway(houseLayout, out HashSet<Vector2Int> hallway, out HashSet<Vector2Int> chunkA, out HashSet<Vector2Int> chunkB))
+        if (home != null)
+        {
+            mainDoorTile = home.entry;
+            mainDoorDirection = home.facing;
+            localOpenBottomDecision = false;
+        }
+        else if (generateHallways && Random.value <= hallwayChance && GenerateHallway(houseLayout, out HashSet<Vector2Int> hallway, out HashSet<Vector2Int> chunkA, out HashSet<Vector2Int> chunkB))
         {
             rooms.Add(hallway);
 
@@ -560,109 +568,11 @@ public class RoomGeneration : MonoBehaviour
             floorParent.transform.SetParent(houseParent.transform);
             floorParent.transform.localPosition = Vector3.zero;
 
-            // Determine how many rooms for THIS floor
-            int roomsOnCurrentFloor = (floor > 0 && roomAmountsDifferPerFloor && !identicalFloors) // If this is NOT the first floor and room numbers on each floor should differ
-                ? Random.Range(numberOfRooms, numberOfRooms + 3) // Some houses might have just one room (e.g., a warehouse) so minimum must always be numberOfRooms for now
-                : numberOfRooms; // Else, we stick to the universal/base num of rooms
-
-            List<HashSet<Vector2Int>> floorRooms = new List<HashSet<Vector2Int>>();
-
-            // Need to subdivide houseLayout differently to get different room arrangements - otherwise, we'll have identical floors
-            if (!identicalFloors)
-            {
-                // Attempt to carve out a hallway on this floor if the chance threshold was reached
-                if(generateHallways && Random.value <= hallwayChance && GenerateHallway(houseLayout, out HashSet<Vector2Int> currentHallway, out HashSet<Vector2Int> currentChunkA, out HashSet<Vector2Int> currentChunkB))
-                {
-                    // Add the hallway to our final room list
-                    floorRooms.Add(currentHallway);
-
-                    // Subdivide the remaining halves independently, splitting the target room count
-                    int halfRooms = Mathf.Max(1, roomsOnCurrentFloor / 2);
-
-                    floorRooms.AddRange(SubdivideHouse(currentChunkA, halfRooms));
-                    floorRooms.AddRange(SubdivideHouse(currentChunkB, halfRooms));
-
-                    // Enforce load-bearing walls
-                    if (floor > 0 && loadBearingWalls.Count > 0)
-                        EnforceLoadBearingWalls(floorRooms, loadBearingWalls);
-                }
-                else
-                {
-                    // Standard generation if the hallway fails or is toggled off
-                    floorRooms = SubdivideHouse(houseLayout, roomsOnCurrentFloor);
-                }
-            }
-            else
-            {
-                // Carving the stairs must not edit the template or any earlier floor.
-                floorRooms = rooms.Select(tiles => new HashSet<Vector2Int>(tiles)).ToList();
-            }
-
-            // If we had created slim long hallways, chop them up into nooks
-            if (heightenedNooks)
-                SubdivideNooks(floorRooms);
-
-            // Validation step for minimumz main space size
-            if (!breakMinimumMainSpaceSize)
-            {
-                bool hasMainSpace = false;
-                foreach (var room in floorRooms)
-                {
-                    if (room.Count >= 12) // 12 tiles = 12 m² = ~129 sq ft
-                    {
-                        hasMainSpace = true;
-                        break;
-                    }
-                }
-
-                if (!hasMainSpace)
-                {
-                    Debug.LogWarning("Generation failed Main Space code. Restarting generation.");
-                    return false;
-                }
-            }
-
-            // Carve the pre-determined global stairwell from this floor
-            HashSet<Vector2Int> stairwellRoom = null;
-            if (globalStairwellFootprint != null)
-            {
-                foreach (var room in floorRooms)
-                {
-                    room.ExceptWith(globalStairwellFootprint);
-                }
-                floorRooms.RemoveAll(r => r.Count == 0);
-
-                stairwellRoom = new HashSet<Vector2Int>(globalStairwellFootprint);
-                floorRooms.Add(stairwellRoom);
-            }
-
-            // Determine the main door tile in the layout
-            DetermineMainDoor(floorRooms);
-
-            // Plan the locations of front wall windows for the wall determined to hold the main door
-            HashSet<string> frontWindows = PrecalculateFrontWallWindows(floorRooms, floor);
-
-            // Determine room types before building them out
-            Dictionary<HashSet<Vector2Int>, string> roomTypes = AssignRoomTypesBySize(floorRooms, floor, stairwellRoom);
-
-            // Generate doorways for this specific floor layout (now that we have the full layout)
-            HashSet<string> floorDoors = GenerateDoorsForFloor(floorRooms, roomTypes);
-
-            // Force the stairwell doors to align with the ramps
-            if (stairwellRoom != null)
-            {
-                ForceStairwellDoors(floor, globalStairTile, globalStairwellFootprint, floorDoors);
-                if (floor == 0 && stairwellIsOpenBottom)
-                {
-                    // The open landing removes only its south wall. Record those exact openings too.
-                    for (int x = 0; x < 2; x++)
-                    {
-                        var tile = new Vector2Int(globalStairTile.x + x, stairwellOpenBottomY);
-                        if (houseLayout.Contains(tile + Vector2Int.down))
-                            floorDoors.Add(GetEdgeKey(tile, tile + Vector2Int.down));
-                    }
-                }
-            }
+            var plan = home?.floors[floor] ?? PartitionFloor(floor, rooms, houseLayout, loadBearingWalls,
+                globalStairwellFootprint, globalStairTile);
+            if (plan == null) return false;
+            var floorRooms = plan.rooms;
+            var floorDoors = plan.doors;
 
             // Spawn the ramp using the globally locked tile
             if (floor < numberOfFloors - 1)
@@ -675,15 +585,15 @@ public class RoomGeneration : MonoBehaviour
                 return false;
             }
 
-            // Precalculate ALL windows for the entire floor at once
-            HashSet<string> allFloorWindows = new HashSet<string>(frontWindows);
-            for (int i = 0; i < floorRooms.Count; i++)
+            // Keep the front facade's openings when the general planner has already laid them out.
+            foreach (var tiles in floorRooms)
             {
-                allFloorWindows.UnionWith(PrecalculateWindows(floorRooms[i], roomTypes[floorRooms[i]], floor));
+                var candidates = PrecalculateWindows(tiles, plan.types[tiles], floor);
+                if (home == null && plan.windows.Any(key => tiles.Contains(ParseCoordinatesFromKey(key))))
+                    candidates.RemoveWhere(key => key.EndsWith("_" + mainDoorDirection));
+                plan.windows.UnionWith(candidates);
             }
-
-            // Run the validation pass to force windows into enclosed priority rooms
-            ValidateRequiredRoomWindows(floorRooms, roomTypes, allFloorWindows);
+            ValidateRequiredRoomWindows(floorRooms, plan.types, plan.windows);
 
             var roomAt = new Dictionary<Vector2Int, RoomData>();
             // Furniture can be added later from the inspector without rebuilding the floor.
@@ -695,13 +605,12 @@ public class RoomGeneration : MonoBehaviour
                 stairwellIsOpenBottom = localOpenBottomDecision;
 
                 // Fetch the assigned type
-                string assignedType = roomTypes[floorRooms[i]];
+                string assignedType = plan.types[floorRooms[i]];
 
-                // Merge with the pre-calculated front wall windows
-                //HashSet<string> roomWindows = PrecalculateWindows(floorRooms[i], assignedType, floor);
-                //roomWindows.UnionWith(frontWindows);
-
-                GameObject builtRoom = BuildRoomGeometry(i, floor, floorRooms[i], Vector2Int.zero, roofHeight, floorParent.transform, globalStairTile, floorDoors, assignedType, stairwellRoom);
+                // Use the validated openings. Re-rolling here could discard a bedroom's only window.
+                var windows = plan.windows.Where(w => floorRooms[i].Contains(ParseCoordinatesFromKey(w))).ToHashSet();
+                GameObject builtRoom = BuildRoomGeometry(i, floor, floorRooms[i], Vector2Int.zero, roofHeight,
+                    floorParent.transform, globalStairTile, floorDoors, assignedType, plan.stairs, windows);
 
                 // Rename object for easy hierarchy reading
                 builtRoom.name = $"Room_{i} [{assignedType}]";
@@ -753,6 +662,116 @@ public class RoomGeneration : MonoBehaviour
             DetachStaleOcclusionData();
 #endif
         return true;
+    }
+
+    private FloorPlan PartitionFloor(int floor, List<HashSet<Vector2Int>> rooms, HashSet<Vector2Int> houseLayout,
+        HashSet<string> loadBearingWalls, HashSet<Vector2Int> globalStairwellFootprint, Vector2Int globalStairTile)
+    {
+        HashSet<Vector2Int> stairwellRoom = null;
+        // Determine how many rooms for THIS floor
+        int roomsOnCurrentFloor = (floor > 0 && roomAmountsDifferPerFloor && !identicalFloors) // If this is NOT the first floor and room numbers on each floor should differ
+            ? Random.Range(numberOfRooms, numberOfRooms + 3) // Some houses might have just one room (e.g., a warehouse) so minimum must always be numberOfRooms for now
+            : numberOfRooms; // Else, we stick to the universal/base num of rooms
+
+        var floorRooms = new List<HashSet<Vector2Int>>();
+
+        // Need to subdivide houseLayout differently to get different room arrangements - otherwise, we'll have identical floors
+        if (!identicalFloors)
+        {
+            // Attempt to carve out a hallway on this floor if the chance threshold was reached
+            if(generateHallways && Random.value <= hallwayChance && GenerateHallway(houseLayout, out HashSet<Vector2Int> currentHallway, out HashSet<Vector2Int> currentChunkA, out HashSet<Vector2Int> currentChunkB))
+            {
+                // Add the hallway to our final room list
+                floorRooms.Add(currentHallway);
+
+                // Subdivide the remaining halves independently, splitting the target room count
+                int halfRooms = Mathf.Max(1, roomsOnCurrentFloor / 2);
+
+                floorRooms.AddRange(SubdivideHouse(currentChunkA, halfRooms));
+                floorRooms.AddRange(SubdivideHouse(currentChunkB, halfRooms));
+
+                // Enforce load-bearing walls
+                if (floor > 0 && loadBearingWalls.Count > 0)
+                    EnforceLoadBearingWalls(floorRooms, loadBearingWalls);
+            }
+            else
+            {
+                // Standard generation if the hallway fails or is toggled off
+                floorRooms = SubdivideHouse(houseLayout, roomsOnCurrentFloor);
+            }
+        }
+        else
+        {
+            // Carving the stairs must not edit the template or any earlier floor.
+            floorRooms = rooms.Select(tiles => new HashSet<Vector2Int>(tiles)).ToList();
+        }
+
+        // If we had created slim long hallways, chop them up into nooks
+        if (heightenedNooks)
+            SubdivideNooks(floorRooms);
+
+        // Validate minimum main space size
+        if (!breakMinimumMainSpaceSize)
+        {
+            bool hasMainSpace = false;
+            foreach (var room in floorRooms)
+            {
+                if (room.Count >= 12) // 12 tiles = 12 m² = ~129 sq ft
+                {
+                    hasMainSpace = true;
+                    break;
+                }
+            }
+
+            if (!hasMainSpace)
+            {
+                Debug.LogWarning("Generation failed Main Space code. Restarting generation.");
+                return null;
+            }
+        }
+
+        // Carve the pre-determined global stairwell from this floor
+        if (globalStairwellFootprint != null)
+        {
+            foreach (var room in floorRooms)
+            {
+                room.ExceptWith(globalStairwellFootprint);
+            }
+            floorRooms.RemoveAll(r => r.Count == 0);
+
+            stairwellRoom = new HashSet<Vector2Int>(globalStairwellFootprint);
+            floorRooms.Add(stairwellRoom);
+        }
+
+        // Determine the main door tile in the layout
+        DetermineMainDoor(floorRooms);
+
+        // Plan the locations of front wall windows for the wall determined to hold the main door
+        var frontWindows = PrecalculateFrontWallWindows(floorRooms, floor);
+
+        // Determine room types before building them out
+        var roomTypes = AssignRoomTypesBySize(floorRooms, floor, stairwellRoom);
+
+        // Generate doorways for this specific floor layout (now that we have the full layout)
+        var floorDoors = GenerateDoorsForFloor(floorRooms, roomTypes);
+
+        // Force the stairwell doors to align with the ramps
+        if (stairwellRoom != null)
+        {
+            ForceStairwellDoors(floor, globalStairTile, globalStairwellFootprint, floorDoors);
+            if (floor == 0 && stairwellIsOpenBottom)
+            {
+                // The open landing removes only its south wall. Record those exact openings too.
+                for (int x = 0; x < 2; x++)
+                {
+                    var tile = new Vector2Int(globalStairTile.x + x, stairwellOpenBottomY);
+                    if (houseLayout.Contains(tile + Vector2Int.down))
+                        floorDoors.Add(GetEdgeKey(tile, tile + Vector2Int.down));
+                }
+            }
+        }
+
+        return new FloorPlan(floorRooms, roomTypes, floorDoors, frontWindows, stairwellRoom);
     }
     #endregion
 
@@ -1540,7 +1559,7 @@ public class RoomGeneration : MonoBehaviour
 
     #region Core Building Callers
     //GameObject BuildRoomGeometry(int id, int floor, HashSet<Vector2Int> normalizedCoords, Vector2Int worldPos, float heightOffset, Transform parentFloor, Vector2Int stairTile, HashSet<string> floorDoors)
-    GameObject BuildRoomGeometry(int id, int floor, HashSet<Vector2Int> normalizedCoords, Vector2Int worldPos, float heightOffset, Transform parentFloor, Vector2Int stairTile, HashSet<string> floorDoors, string roomType, HashSet<Vector2Int> stairwellRoom = null)
+    GameObject BuildRoomGeometry(int id, int floor, HashSet<Vector2Int> normalizedCoords, Vector2Int worldPos, float heightOffset, Transform parentFloor, Vector2Int stairTile, HashSet<string> floorDoors, string roomType, HashSet<Vector2Int> stairwellRoom = null, HashSet<string> plannedWindows = null)
     {
         // Create the Parent GameObject
         GameObject roomParent = new GameObject($"Room_{id}");
@@ -1565,7 +1584,7 @@ public class RoomGeneration : MonoBehaviour
         bool thisRoomIsStairwell = (stairwellRoom != null && stairwellRoom == normalizedCoords);
 
         // Calculate the windows to plan out for this specific room
-        HashSet<string> plannedWindows = PrecalculateWindows(normalizedCoords, roomType, floor);
+        plannedWindows ??= PrecalculateWindows(normalizedCoords, roomType, floor);
 
         // Build the Room Geometry
         foreach (Vector2Int coord in normalizedCoords)
@@ -2853,7 +2872,7 @@ public class RoomGeneration : MonoBehaviour
     }
 
     // Normalizes an edge between two tiles so Tile A -> Tile B is the same as Tile B -> Tile A (helps us find tiles touching both walls)
-    string GetEdgeKey(Vector2Int a, Vector2Int b)
+    internal static string GetEdgeKey(Vector2Int a, Vector2Int b)
     {
         if (a.x < b.x || (a.x == b.x && a.y < b.y))
             return $"{a.x},{a.y}_{b.x},{b.y}";
@@ -2884,8 +2903,11 @@ public class RoomGeneration : MonoBehaviour
         int targetWindowCount = 0;
         switch (roomType)
         {
+            case "Family Room":
             case "Living Room": targetWindowCount = Random.Range(2, 4); break; // 2 to 3 windows
             case "Master Bedroom": targetWindowCount = Random.Range(1, 3); break; // 1 to 2 windows
+            case "Loft":
+            case "Study":
             case "Bedroom": targetWindowCount = 1; break; // Always 1 window
             case "Bathroom": targetWindowCount = 1; break; // Always 1 window
             case "Kitchen": targetWindowCount = 1; break; // Always 1 window (RoomDecoration keeps appliances and counters clear of it)

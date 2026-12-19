@@ -150,11 +150,8 @@ public class RoomDecoration : MonoBehaviour
             foreach (var room in rooms)
             {
                 if (room.RoomObject == null || room.Tiles.Count == 0) continue;
-                var layout = new InteriorLayout(room, generator != null ? generator.wallHeight : 3f, measurements);
-                layouts.Add(layout);
-                if (room.RoomType == "Stairwell") continue;
-                ApplyFloor(room, carpet);
-                Furnish(layout, ref looseLeft);
+                if (room.RoomType != "Stairwell") ApplyFloor(room, carpet);
+                layouts.Add(PlanFurniture(room, generator != null ? generator.wallHeight : 3f, measurements, ref looseLeft));
             }
 
             foreach (var layout in layouts)
@@ -180,15 +177,79 @@ public class RoomDecoration : MonoBehaviour
 
     private bool Extra(float chance = 1f) => Random.value < chance * clutterAmount;
 
-    private void Furnish(InteriorLayout layout, ref int looseLeft)
+    // Try alternatives in memory only when a functional group did not fit.
+    // The winning plan alone consumes the house's allowance of movable props.
+    private InteriorLayout PlanFurniture(RoomGeneration.RoomData room, float height,
+        Dictionary<GameObject, Bounds> measurements, ref int looseLeft)
+    {
+        InteriorLayout best = null;
+        int missing = int.MaxValue, remaining = looseLeft;
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            var layout = new InteriorLayout(room, height, measurements);
+            if (room.RoomType == "Stairwell") return layout;
+            int allowance = looseLeft;
+            Furnish(layout, ref allowance, attempt);
+            int score = MissingEssentials(layout);
+            if (score >= missing) continue;
+            best = layout;
+            missing = score;
+            remaining = allowance;
+            if (missing == 0) break;
+        }
+        looseLeft = remaining;
+        return best;
+    }
+
+    private int MissingEssentials(InteriorLayout layout)
+    {
+        bool Has(GameObject prefab) => layout.pieces.Any(p => p.prefab == prefab);
+        return layout.room.RoomType switch
+        {
+            "Kitchen" => (Has(ovenPrefab) ? 0 : 4) + (Has(fridgePrefab) ? 0 : 2) +
+                         (layout.pieces.Any(p => p.fuel == Fuel.Counter) ? 0 : 1),
+            "Bathroom" => (Has(sinkAndToiletPrefab) || Has(extras.toilet) && Has(extras.sink) ? 0 : 2) +
+                          (Has(tubPrefab) ? 0 : 1),
+            "Living Room" or "Family Room" => (Has(couchPrefab) || Has(extras.loveseat) ? 0 : 2) +
+                                               (Has(tvPrefab) ? 0 : 1),
+            "Dining Room" => (Has(diningTablePrefab) || Has(extras.desk) ? 0 : 4) +
+                             Mathf.Max(0, 4 - layout.pieces.Count(p => p.prefab == chairPrefab)),
+            "Master Bedroom" or "Bedroom" => Has(bedPrefab) ? 0 : 1,
+            _ => 0
+        };
+    }
+
+    private void Furnish(InteriorLayout layout, ref int looseLeft, int attempt)
     {
         switch (layout.room.RoomType)
         {
             case "Master Bedroom":
             case "Bedroom": Bedroom(layout); break;
-            case "Kitchen": Kitchen(layout); break;
+            case "Kitchen": Kitchen(layout, attempt); break;
+            case "Family Room":
             case "Living Room": LivingRoom(layout); break;
-            case "Dining Room": DiningRoom(layout); break;
+            case "Study":
+                Desk(layout);
+                layout.Wall(extras.bookcase, yaw: 90);
+                if (Extra()) layout.Wall(extras.accentChair);
+                if (Extra()) layout.Wall(lampPrefab, Fuel.Electrical);
+                break;
+            case "Loft":
+                var seat = layout.Wall(extras.loveseat) ?? layout.Wall(extras.armchair);
+                var endTable = layout.Wall(sideTablePrefab, near: seat);
+                layout.On(endTable, smallLampPrefab, scale: 0.45f, fuel: Fuel.Electrical);
+                layout.Wall(extras.bookcase, yaw: 90);
+                if (Extra()) Desk(layout);
+                layout.Center(rug2Prefab, Fuel.None, Kind.Rug);
+                break;
+            case "Laundry":
+                var washer = layout.Wall(extras.washer, Fuel.Electrical, 0.85f, yaw: 180);
+                layout.On(washer, extras.towel, fuel: Fuel.Clutter);
+                layout.Wall(extras.cabinet);
+                var storage = layout.Wall(extras.narrowDresser);
+                layout.On(storage, extras.container, fuel: Fuel.Clutter);
+                break;
+            case "Dining Room": DiningRoom(layout, attempt); break;
             case "Bathroom": Bathroom(layout); break;
             case "Closet":
                 layout.Wall(extras.narrowDresser);
@@ -198,7 +259,7 @@ public class RoomDecoration : MonoBehaviour
                 var entry = layout.Wall(sideTablePrefab);
                 layout.On(entry, extras.phone, 0.25f);
                 if (Extra()) layout.On(entry, smallLampPrefab, -0.15f, scale: 0.4f, fuel: Fuel.Electrical);
-                if (Extra()) layout.Wall(extras.scooter, Fuel.None, yaw: 90);
+                if (Extra(0.35f)) layout.Wall(extras.scooter, Fuel.None, yaw: 90);
                 if (Extra()) layout.Wall(wallLampPrefab, Fuel.Electrical, 0.6f, mountHeight: 1.7f);
                 break;
             default:
@@ -208,10 +269,10 @@ public class RoomDecoration : MonoBehaviour
         }
 
         // Larger rooms get a second use, e.g. a study area or a reading corner.
-        if (layout.tiles.Count >= 22 && layout.room.RoomType is "Living Room" or "Bedroom" or "Master Bedroom")
+        if (layout.tiles.Count >= 16 && layout.room.RoomType is "Living Room" or "Family Room" or "Bedroom" or "Master Bedroom")
         {
-            if (Extra()) Desk(layout);
-            if (Extra()) layout.Wall(extras.bookcase, yaw: 90);
+            if (Extra(layout.tiles.Count >= 32 ? 0.85f : 0.35f)) Desk(layout);
+            if (Extra(0.65f)) layout.Wall(extras.bookcase, yaw: 90);
             if (Extra(0.8f)) layout.Wall(extras.accentChair);
         }
 
@@ -283,7 +344,8 @@ public class RoomDecoration : MonoBehaviour
                 if (sofa != null) break;
             }
         }
-        sofa ??= layout.Wall(couchPrefab) ?? layout.Wall(extras.loveseat);
+        sofa ??= layout.Wall(couchPrefab) ?? layout.Wall(extras.loveseat)
+                 ?? layout.Center(extras.loveseat, Fuel.Furniture);
         if (sofa != null)
         {
             var coffee = layout.At(tablePrefab, sofa.Offset(0, 1.25f), sofa.forward);
@@ -305,13 +367,17 @@ public class RoomDecoration : MonoBehaviour
             layout.Center(rug2Prefab, Fuel.None, Kind.Rug);
     }
 
-    private void Kitchen(InteriorLayout layout)
+    private void Kitchen(InteriorLayout layout, int attempt)
     {
+        bool fridgeFirst = attempt % 2 == 1;
+        if (fridgeFirst) layout.Wall(fridgePrefab, Fuel.Electrical, 0.8f);
         var range = layout.Wall(ovenPrefab, Fuel.Range) ?? layout.Wall(ovenPrefab, Fuel.Range, 0.85f);
-        // Keep a worktop close to the stove. A shorter run fits narrow kitchens.
+        if (!fridgeFirst) layout.Wall(fridgePrefab, Fuel.Electrical, 0.8f);
+        // Low worktops can sit under a window. Keep the range and tall units clear.
         var prep = layout.Wall(counterPrefab, Fuel.Counter, near: range)
-                   ?? layout.Wall(extras.desk, Fuel.Counter, near: range);
-        layout.Wall(fridgePrefab, Fuel.Electrical, 0.8f);
+                   ?? layout.Wall(counterPrefab, Fuel.Counter, 0.84f, near: range)
+                   ?? layout.Wall(extras.desk, Fuel.Counter, near: range)
+                   ?? layout.Wall(extras.desk, Fuel.Counter, 0.85f, near: range);
         layout.On(prep, extras.toaster, -0.31f, -0.17f, fuel: Fuel.Electrical);
         layout.On(prep, extras.container, 0, 0.16f, 1.5f, Fuel.Clutter, -12);
         if (Extra()) layout.On(prep, extras.towel, 0.3f, 0.1f, fuel: Fuel.Clutter);
@@ -342,12 +408,14 @@ public class RoomDecoration : MonoBehaviour
             layout.On(island, extras.bowl, -0.21f, -0.22f);
             layout.On(island, extras.towel, 0.14f, -0.2f, fuel: Fuel.Clutter, yaw: 12);
         }
-        else if (layout.tiles.Count > 16 && Extra()) TableAndChairs(layout, extras.desk, 2);
+        else if (layout.tiles.Count >= 20 && Extra(0.45f)) TableAndChairs(layout, extras.desk, 2);
     }
 
-    private void DiningRoom(InteriorLayout layout)
+    private void DiningRoom(InteriorLayout layout, int attempt)
     {
-        if (!TableAndChairs(layout, diningTablePrefab, 6)) TableAndChairs(layout, extras.desk, 4);
+        bool turn = attempt % 2 == 1;
+        if (attempt % 4 >= 2 || !TableAndChairs(layout, diningTablePrefab, 6, turn))
+            TableAndChairs(layout, extras.desk, 4, turn);
         var buffet = layout.Wall(shelfPrefab) ?? layout.Wall(extras.sideboard);
         layout.On(buffet, extras.plates, -0.22f);
         if (Extra()) layout.On(buffet, extras.bowl, 0.09f);
@@ -355,9 +423,9 @@ public class RoomDecoration : MonoBehaviour
         if (Extra()) layout.Wall(extras.cabinet);
     }
 
-    private bool TableAndChairs(InteriorLayout layout, GameObject prefab, int seats)
+    private bool TableAndChairs(InteriorLayout layout, GameObject prefab, int seats, bool turn = false)
     {
-        var table = layout.Center(prefab, Fuel.Furniture);
+        var table = layout.Center(prefab, Fuel.Furniture, turn: turn);
         if (table == null) return false;
         foreach (int side in new[] { -1, 1 })
         {
@@ -365,8 +433,10 @@ public class RoomDecoration : MonoBehaviour
             {
                 float slot = (i + 0.5f) / (seats / 2) - 0.5f;
                 float pull = Extra(0.3f) ? 0.56f : 0.3f;
-                layout.At(chairPrefab, table.Offset(slot * table.Width, side * (table.Depth / 2 + pull)),
-                          -side * table.forward);
+                if (layout.At(chairPrefab, table.Offset(slot * table.Width, side * (table.Depth / 2 + pull)),
+                              -side * table.forward) == null && pull > 0.3f)
+                    layout.At(chairPrefab, table.Offset(slot * table.Width, side * (table.Depth / 2 + 0.3f)),
+                              -side * table.forward);
                 if (!Extra(0.85f)) continue;
                 var plate = layout.On(table, extras.plate, slot, side * 0.27f);
                 if (Extra(0.4f)) layout.On(plate, extras.fruit, scale: 0.3f);
@@ -378,13 +448,13 @@ public class RoomDecoration : MonoBehaviour
 
     private void Bathroom(InteriorLayout layout)
     {
-        var vanity = layout.Wall(sinkAndToiletPrefab, Fuel.None);
+        var vanity = layout.Wall(sinkAndToiletPrefab, Fuel.None) ?? layout.Wall(sinkAndToiletPrefab, Fuel.None, 0.88f);
         if (vanity == null)
         {
             layout.Wall(extras.toilet, Fuel.None);
             layout.Wall(extras.sink, Fuel.None, 0.72f);
         }
-        layout.Wall(tubPrefab, Fuel.None);
+        if (layout.Wall(tubPrefab, Fuel.None) == null) layout.Wall(tubPrefab, Fuel.None, 0.88f);
         if (Extra()) layout.Wall(extras.brush, Fuel.None, 0.28f, near: vanity);
         var laundry = layout.Wall(extras.washer, Fuel.Electrical, 0.85f, yaw: 180) ?? layout.Wall(extras.narrowDresser);
         layout.On(laundry, extras.towel, 0, 0, 1, Fuel.Clutter);
@@ -396,7 +466,7 @@ public class RoomDecoration : MonoBehaviour
     {
         bool hall = layout.room.RoomType == "Hallway";
         bool kitchen = layout.room.RoomType is "Kitchen" or "Dining Room";
-        if (Extra() && layout.tiles.Count >= 8)
+        if (Extra(0.45f) && layout.tiles.Count >= 8)
         {
             var bin = layout.Wall(extras.drawer, Fuel.Clutter, 1.32f);
             if (bin != null && !kitchen) layout.On(bin, extras.towel, scale: 1.1f, fuel: Fuel.Clutter);

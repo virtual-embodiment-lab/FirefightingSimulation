@@ -19,6 +19,7 @@ public static class ProceduralHouseChecks
         var manager = generator.GetComponent<HouseLayoutManager>();
         generator.GenerateAllRooms(false);
         string first = CheckHouse(generator, decor);
+        CheckResidential(generator);
         Require(generator.allGeneratedRooms.Sum(r => r.Furnishings.Count) >= 80, "Sparse Base interior");
         Require(generator.houseParent.GetComponent<FireSpreadTimeline>().origin.name.StartsWith("Stove"), "Missing stove origin");
 
@@ -28,7 +29,9 @@ public static class ProceduralHouseChecks
         manager.selectedLayoutIndex = manager.savedLayouts.Count - 1;
         decor.maxFireTargets = 2;
         decor.clutterAmount = 0;
+        generator.residentialLayout = false;
         manager.RegenerateLayout();
+        Require(generator.residentialLayout, "Saved layout lost the residential planner setting");
         Require(first == CheckHouse(generator, decor), "Saved seed failed to replay");
 
         decor.maxFireTargets = 3;
@@ -58,8 +61,51 @@ public static class ProceduralHouseChecks
             decor.clutterAmount = i % 3 == 0 ? 0.35f : 1f;
             generator.GenerateAllRooms(false);
             CheckHouse(generator, decor);
+            CheckResidential(generator);
+        }
+
+        // A recessed facade used to put the top landing one tile past the loft.
+        generator.generateHallways = true;
+        foreach (int seed in new[] { 421795, 754393 })
+        {
+            generator.identicalFloors = seed == 754393;
+            generator.currentSeed = seed;
+            generator.GenerateAllRooms(false);
+            Require(generator.currentSeed == seed, $"Stair landing required a retry on {seed}");
+            CheckHouse(generator, decor);
+            CheckResidential(generator);
         }
         Debug.Log("[ProceduralHouseChecks] Passed.");
+    }
+
+    // Separate from the quick check. Cross room counts with halls, different upper
+    // floors, repeated partitions and reduced clutter on a second set of inputs.
+    public static void RunResidentialMatrix()
+    {
+        if (!Application.isBatchMode) throw new InvalidOperationException("Use a fresh batch-mode editor.");
+        EditorSceneManager.OpenScene("Assets/Scenes/Scenarios/Base.unity");
+        var generator = GameObject.Find("RoomGenerator").GetComponent<RoomGeneration>();
+        var decor = generator.GetComponent<RoomDecoration>();
+        for (int i = 0; i < 100; i++)
+        {
+            int seed = 2000003 + 7907 * i;
+            generator.currentSeed = seed;
+            generator.numberOfRooms = 4 + i % 5;
+            generator.numberOfFloors = 1 + i / 5 % 2;
+            generator.generateHallways = i / 10 % 2 == 0;
+            generator.hallwayChance = 1f;
+            generator.identicalFloors = i / 20 % 2 == 1;
+            generator.roomAmountsDifferPerFloor = !generator.identicalFloors;
+            decor.clutterAmount = i % 3 == 0 ? 0.35f : 1f;
+            generator.GenerateAllRooms(false);
+            Physics.SyncTransforms();
+            Require(generator.currentSeed == seed, $"Unexpected layout retry on {seed}");
+            CheckHouse(generator, decor);
+            CheckResidential(generator);
+            UnityEditor.Undo.ClearAll();
+            if (i % 10 == 9) UnityEditor.EditorUtility.UnloadUnusedAssetsImmediate();
+        }
+        Debug.Log("[ProceduralHouseChecks] Residential matrix passed.");
     }
 
     private static string CheckHouse(RoomGeneration generator, RoomDecoration decor)
@@ -123,6 +169,58 @@ public static class ProceduralHouseChecks
                   $"{items.Count} items, {loose.Length} movable, {schedule.Count} targets");
         return string.Join("|", items.Select(p => $"{p.name} {p.transform.position:F3} {p.transform.rotation:F3}")) +
                string.Join("|", schedule.Select(e => $"{e.fire.name} {e.catchesAt} {e.ignitionPoint:F3}"));
+    }
+
+    // Test the finished rooms, including the actual window prefabs and furniture.
+    private static void CheckResidential(RoomGeneration generator)
+    {
+        var rooms = generator.allGeneratedRooms;
+        var common = rooms.Single(r => r.RoomType == "Living Room");
+        var kitchen = rooms.Single(r => r.RoomType == "Kitchen");
+        Require(rooms.Count(r => r.RoomType == "Master Bedroom") == 1, "Expected one primary bedroom");
+        Require(rooms.Where(r => r.RoomType == "Bathroom").Select(r => r.RoomObject.transform.parent)
+            .Distinct().Count() == generator.numberOfFloors, "Missing a bathroom on one floor");
+
+        var seen = new HashSet<RoomGeneration.RoomData> { common };
+        var queue = new Queue<RoomGeneration.RoomData>();
+        queue.Enqueue(common);
+        while (queue.Count > 0)
+        {
+            var room = queue.Dequeue();
+            if (room.RoomType is "Bedroom" or "Master Bedroom" or "Bathroom") continue;
+            foreach (var link in room.Connections)
+                if (seen.Add(link.room)) queue.Enqueue(link.room);
+        }
+        Require(seen.Count == rooms.Count, "A private room is the only passage to another room");
+
+        foreach (var room in rooms)
+        {
+            int Count(string name) => room.Furnishings.Count(f => f.name == name || f.name == name + "(Clone)");
+            switch (room.RoomType)
+            {
+                case "Bedroom":
+                case "Master Bedroom":
+                    Require(Count("Bed") == 1 && room.RoomObject.transform.Cast<Transform>().Any(t => t.name.Contains("Window")),
+                        "Bedroom missing bed or window");
+                    break;
+                case "Bathroom":
+                    Require(Count("Sink and Toilet") > 0 || Count("Toilet") > 0 && Count("Sink") > 0,
+                        "Bathroom missing a toilet or sink");
+                    break;
+                case "Kitchen":
+                    Require(Count("Stove") > 0 && Count("Fridge+Oven") > 0 && Count("Counter") + Count("Long Table") > 0,
+                        "Incomplete kitchen");
+                    break;
+                case "Dining Room":
+                    Require(room.Connections.Any(link => link.room == kitchen), "Dining room separated from kitchen");
+                    Require(Count("Dining Table") + Count("Long Table") > 0 && Count("Chair") >= 2,
+                        "Dining table needs usable seating");
+                    break;
+                case "Living Room":
+                    Require(Count("Couch") + Count("sofa_1") > 0, "Missing living room seating");
+                    break;
+            }
+        }
     }
 
     private static void CheckSmokeCoverage(RoomGeneration.RoomData room)

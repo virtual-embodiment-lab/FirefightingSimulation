@@ -20,6 +20,7 @@ public class HouseLayoutData : MonoBehaviour
         public int minRoomLength;
         public int maxRoomLength;
         public int wallHeight;
+        public bool residentialLayout;
         public int numberOfRooms;
         public int numberOfFloors;
         public bool identicalFloors;
@@ -118,6 +119,7 @@ public class HouseLayoutData : MonoBehaviour
             minRoomLength = gen.minRoomLength,
             maxRoomLength = gen.maxRoomLength,
             wallHeight = gen.wallHeight,
+            residentialLayout = gen.residentialLayout,
             numberOfRooms = gen.numberOfRooms,
             numberOfFloors = gen.numberOfFloors,
             identicalFloors = gen.identicalFloors,
@@ -161,6 +163,7 @@ public class HouseLayoutData : MonoBehaviour
         gen.minRoomLength = settings.minRoomLength;
         gen.maxRoomLength = settings.maxRoomLength;
         gen.wallHeight = settings.wallHeight;
+        gen.residentialLayout = settings.residentialLayout;
         gen.numberOfRooms = settings.numberOfRooms;
         gen.numberOfFloors = settings.numberOfFloors;
         gen.identicalFloors = settings.identicalFloors;

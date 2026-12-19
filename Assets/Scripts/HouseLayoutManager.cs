@@ -108,6 +108,7 @@ public class HouseLayoutManager : MonoBehaviour
         gen.minRoomLength = settings.minRoomLength;
         gen.maxRoomLength = settings.maxRoomLength;
         gen.wallHeight = settings.wallHeight;
+        gen.residentialLayout = settings.residentialLayout;
         gen.numberOfRooms = settings.numberOfRooms;
         gen.numberOfFloors = settings.numberOfFloors;
         gen.identicalFloors = settings.identicalFloors;

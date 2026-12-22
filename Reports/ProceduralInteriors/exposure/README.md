@@ -94,10 +94,13 @@ The continuous test ran Unity at four times normal speed. Most other cases accel
 
 ## What to improve next
 
+**Review the one-story, six-room house shape first.** Some generated houses have an odd exterior outline even when room access and furnishing checks pass. The exact seed was not recorded. In the [viewer](../explorer.html), select **Current** and **One story** to review the 50 matching samples with hallways both on and off. Compare [136711](views/136711-ground.png) and [382200](views/382200-ground.png) as starting points. Check whether deep recesses or narrow connections between wings explain the shape before changing the generator.
+
 1. **Make doors and ventilation matter during play.** Track doors opening and closing, then update heat paths through them. The model currently treats all generated openings as open and allows stair transfer upward. It has no airflow or oxygen model.
-2. **Vary starting conditions.** All 100 houses defaulted to the stove. Add seeded appliance and furniture starts, material-specific response to water, and drying of nearby unlit objects. The current model handles suppression of burning objects and cooling of unlit ones.
-3. **Add compact floor plans and storage.** Break up the repeated recessed wings with more rectangular layouts, fitted closets and smaller service areas. Spend more of the large-house area budget on kitchens.
-4. **Test online and on hardware.** Compare two clients through ownership changes and late joins. The network shares fire state, but partially accumulated heat is local. Measure frame time and check stair clearance with a headset.
+2. **Vary ignition sources.** All 100 houses defaulted to the stove. Use the seed to vary electrical faults, appliance fires and furniture fires.
+3. **Track water saturation.** Let wet materials resist ignition and dry over time, including objects sprayed before they catch.
+4. **Add compact floor plans and storage.** Break up the repeated recessed wings with more rectangular layouts, fitted closets, garages and smaller service areas. Spend more of the large-house area budget on kitchens.
+5. **Test online and on hardware.** Compare two clients through ownership changes and late joins. The network shares fire state, but partially accumulated heat is local. Measure frame time and check stair clearance with a headset.
 
 ## Reproduction
 
